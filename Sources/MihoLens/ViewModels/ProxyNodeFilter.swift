@@ -1,0 +1,92 @@
+import Foundation
+
+struct ProxyNodeFilter {
+    struct Sections {
+        var visible: [String] = []
+        var folded: [String] = []
+
+        mutating func append(_ name: String, folded: Bool) {
+            if folded { self.folded.append(name) } else { self.visible.append(name) }
+        }
+    }
+
+    struct Result {
+        let sections: Sections
+        let protocols: [String]
+        let selectedProtocol: String?
+    }
+
+    var query = ""
+    var onlyAvailable = false
+    var selectedProtocol: String?
+
+    static func protocolName(_ type: String?) -> String? {
+        guard let type = type.trimmedNonEmpty else { return nil }
+        switch type.lowercased() {
+        case "selector", "select", "urltest", "url-test", "fallback", "loadbalance", "load-balance", "relay": return "Group"
+        case "ss", "shadowsocks": return "SS"
+        case "ssr", "shadowsocksr": return "SSR"
+        case "hysteria2", "hy2": return "Hysteria2"
+        case "hysteria": return "Hysteria"
+        case "vless": return "VLESS"
+        case "vmess": return "VMess"
+        case "trojan": return "Trojan"
+        case "wireguard": return "WireGuard"
+        case "tuic": return "TUIC"
+        case "anytls": return "AnyTLS"
+        case "socks5": return "Socks5"
+        case "http": return "HTTP"
+        default: return type
+        }
+    }
+
+    func evaluate(_ nodes: [String], folded: Set<String>, timedOut: Set<String>,
+                  typeForNode: (String) -> String?, delayForNode: (String) -> Int?) -> Result {
+        let query = self.query.trimmed
+        var protocols: [String] = []
+        var seen = Set<String>()
+        var all = Sections()
+        var selected = Sections()
+        var hasPositiveDelay = false
+        for node in nodes {
+            let rawType = typeForNode(node)
+            let type = Self.protocolName(rawType)
+            if let type, seen.insert(type).inserted { protocols.append(type) }
+            if self.onlyAvailable {
+                let delay = delayForNode(node)
+                if !hasPositiveDelay, let delay, delay > 0 {
+                    // Previously collected unknowns cease to qualify, even if this node misses the text or protocol filter.
+                    hasPositiveDelay = true
+                    all = Sections()
+                    selected = Sections()
+                }
+                if timedOut.contains(node) || (delay.map { $0 <= 0 } ?? hasPositiveDelay) { continue }
+            }
+            guard query.isEmpty || node.localizedStandardContains(query) || rawType?.localizedStandardContains(query) == true
+                || type?.localizedStandardContains(query) == true else { continue }
+            let isFolded = query.isEmpty && folded.contains(node)
+            all.append(node, folded: isFolded)
+            if let type, type == self.selectedProtocol { selected.append(node, folded: isFolded) }
+        }
+        let selection = self.selectedProtocol.flatMap { protocols.count >= 2 && seen.contains($0) ? $0 : nil }
+        return Result(sections: selection == nil ? all : selected, protocols: protocols, selectedProtocol: selection)
+    }
+}
+
+enum NestedSelectorResolver {
+    static let maxDepth = 2
+
+    static func resolve(
+        named node: String,
+        in groups: [ProxyGroup],
+        ancestors: Set<String>) -> ProxyGroup?
+    {
+        guard ancestors.count < Self.maxDepth, !ancestors.contains(node) else { return nil }
+        guard let candidate = groups.first(where: { $0.name == node }),
+              candidate.type?.caseInsensitiveCompare("Selector") == .orderedSame,
+              !candidate.all.isEmpty else {
+            return nil
+        }
+        return candidate
+    }
+}

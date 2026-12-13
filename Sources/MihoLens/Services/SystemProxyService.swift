@@ -1,0 +1,600 @@
+import Foundation
+import ProxyHelperShared
+import Security
+import os
+
+enum SystemProxyHelperFailureReason: String, Equatable, Sendable {
+    case helperNotRegistered
+    case helperStartTimedOut
+    case helperConnectionFailed
+    case helperOperationFailed
+    case appNotInApplications
+    case helperNotBundled
+    case helperAuthorizationCancelled
+    case helperInstallFailed
+    case unknown
+}
+
+struct SystemProxyHelperHealthSnapshot: Equatable, Sendable {
+    let helperInstalled: Bool
+    let processRunning: Bool
+    let failureReason: SystemProxyHelperFailureReason?
+    let rawMessage: String?
+}
+
+enum SystemProxyServiceError: LocalizedError {
+    case invalidHost
+    case invalidPort
+    case helperNotBundled
+    case helperRequiresInstallToApplications
+    case helperNotRegistered
+    case helperStartTimedOut
+    case helperAuthorizationCancelled
+    case helperInstallFailed(String)
+    case helperConnectionFailed(String)
+    case helperOperationFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidHost:
+            "Invalid proxy host."
+        case .invalidPort:
+            "Invalid proxy port."
+        case .helperNotBundled:
+            "Privileged helper not found in app bundle. Please rebuild and run the packaged app."
+        case .helperRequiresInstallToApplications:
+            "Privileged helper can only be installed from /Applications. " +
+                "Move MihoLens.app to /Applications and reopen it."
+        case .helperNotRegistered:
+            "Privileged helper is not installed."
+        case .helperStartTimedOut:
+            "Privileged helper did not start. " +
+                "Allow it in System Settings > General > Login Items if macOS asks, then try again."
+        case .helperAuthorizationCancelled:
+            "Administrator authorization was cancelled."
+        case let .helperInstallFailed(message):
+            "Failed to install privileged helper: \(message)"
+        case let .helperConnectionFailed(message):
+            "Failed to connect privileged helper: \(message)"
+        case let .helperOperationFailed(message):
+            "Privileged helper operation failed: \(message)"
+        }
+    }
+}
+
+private final class ContinuationBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+
+    init(_ continuation: CheckedContinuation<Value, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(with result: Result<Value, Error>) {
+        self.lock.lock()
+        guard let continuation else {
+            self.lock.unlock()
+            return
+        }
+        self.continuation = nil
+        self.lock.unlock()
+
+        switch result {
+        case let .success(value):
+            continuation.resume(returning: value)
+        case let .failure(error):
+            continuation.resume(throwing: error)
+        }
+    }
+}
+
+struct ManagedProxyTarget: Equatable, Sendable {
+    let host: String
+    let ports: SystemProxyPorts
+    let isLocal: Bool
+}
+
+protocol SystemProxyServicing: Sendable {
+    func enable(host: String, ports: SystemProxyPorts, onlyIfDisabled: Bool) async throws -> Bool
+    func clearIfMatching(_ target: ManagedProxyTarget) async throws -> Bool
+    func clearBlocking(_ target: ManagedProxyTarget, timeout: TimeInterval) -> Bool
+    func readExceptionsList() async throws -> [String]
+    func setExceptionsList(_ exceptions: [String]) async throws
+    func readHelperHealthSnapshot() async -> SystemProxyHelperHealthSnapshot
+    func isConfigured(host: String, ports: SystemProxyPorts) async throws -> Bool
+}
+
+struct SystemProxyService: SystemProxyServicing {
+    private let helperResponseTimeoutNanoseconds: UInt64 = 4_000_000_000
+    private let helperLaunchRetryDelayNanoseconds: UInt64 = 250_000_000
+    private let helperLaunchRetryAttempts = 4
+
+    func enable(host: String, ports: SystemProxyPorts, onlyIfDisabled: Bool) async throws -> Bool {
+        try self.validateHost(host)
+        let resolved = try self.validateAndResolvePorts(ports, requiresEnabledPort: true)
+        try await self.ensureHelperReadyForUse(installIfNeeded: !onlyIfDisabled)
+        return try await self.invokeBooleanQuery { helper, completion in
+            helper.setSystemProxy(host: host, httpPort: resolved.httpPort, httpsPort: resolved.httpsPort,
+                                  socksPort: resolved.socksPort, onlyIfDisabled: onlyIfDisabled, completion: completion)
+        }
+    }
+
+    func clearIfMatching(_ target: ManagedProxyTarget) async throws -> Bool {
+        try self.validateHost(target.host)
+        let ports = try self.validateAndResolvePorts(target.ports, requiresEnabledPort: true)
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
+        return try await self.invokeBooleanQuery { helper, completion in
+            helper.clearSystemProxyIfMatching(host: target.host, httpPort: ports.httpPort,
+                httpsPort: ports.httpsPort, socksPort: ports.socksPort, completion: completion)
+        }
+    }
+
+    func isEnabled() async throws -> Bool {
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
+        return try await self.invokeStateQuery()
+    }
+
+    func readActiveDisplay() async throws -> String? {
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
+        guard let target = try await self.invokeActiveTargetQuery() else {
+            return nil
+        }
+        return self.formatProxyDisplay(host: target.host, port: target.port)
+    }
+
+    func readExceptionsList() async throws -> [String] {
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
+        return try await self.invokeExceptionsQuery()
+    }
+
+    func setExceptionsList(_ exceptions: [String]) async throws {
+        try await self.ensureHelperReadyForUse(installIfNeeded: true)
+        let serialized = self.serializeExceptions(exceptions)
+        try await self.invokeMutation { helper, completion in
+            helper.setSystemProxyExceptions(serializedExceptions: serialized, completion: completion)
+        }
+    }
+
+    func readHelperHealthSnapshot() async -> SystemProxyHelperHealthSnapshot {
+        var processRunning = (try? self.isHelperProcessRunning()) ?? false
+        guard ProxyHelperInstaller.installedHelperIsCurrent() else {
+            var error: Error = SystemProxyServiceError.helperNotRegistered
+            do {
+                try self.validateHelperEnvironment()
+            } catch let environmentError {
+                error = environmentError
+            }
+            return self.healthSnapshot(helperInstalled: false, processRunning: processRunning, error: error)
+        }
+
+        if !processRunning {
+            processRunning = await (try? self.triggerHelperDemandLaunchAndWait()) ?? false
+        }
+        return self.healthSnapshot(
+            helperInstalled: true,
+            processRunning: processRunning,
+            error: processRunning ? nil : SystemProxyServiceError.helperStartTimedOut)
+    }
+
+    func isConfigured(host: String, ports: SystemProxyPorts) async throws -> Bool {
+        try self.validateHost(host)
+        let resolvedPorts = try self.validateAndResolvePorts(ports, requiresEnabledPort: true)
+        try await self.ensureHelperReadyForUse(installIfNeeded: false)
+        return try await self.invokeBooleanQuery { helper, completion in
+            helper.isSystemProxyConfigured(
+                host: host,
+                httpPort: resolvedPorts.httpPort,
+                httpsPort: resolvedPorts.httpsPort,
+                socksPort: resolvedPorts.socksPort,
+                completion: completion)
+        }
+    }
+
+    private func validateHost(_ host: String) throws {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHost.isEmpty else {
+            throw SystemProxyServiceError.invalidHost
+        }
+    }
+
+    private func validateAndResolvePorts(
+        _ ports: SystemProxyPorts,
+        requiresEnabledPort: Bool) throws -> (httpPort: Int, httpsPort: Int, socksPort: Int)
+    {
+        let httpPort = try self.normalizePort(ports.httpPort)
+        let httpsPort = try self.normalizePort(ports.httpsPort)
+        let socksPort = try self.normalizePort(ports.socksPort)
+
+        if requiresEnabledPort, httpPort == 0, httpsPort == 0, socksPort == 0 {
+            throw SystemProxyServiceError.invalidPort
+        }
+
+        return (httpPort: httpPort, httpsPort: httpsPort, socksPort: socksPort)
+    }
+
+    private func normalizePort(_ value: Int?) throws -> Int {
+        guard let value else { return 0 }
+        guard (1...65535).contains(value) else {
+            throw SystemProxyServiceError.invalidPort
+        }
+        return value
+    }
+
+    private func validateHelperEnvironment() throws {
+        guard self.isHelperBundledInMainApp() else {
+            throw SystemProxyServiceError.helperNotBundled
+        }
+        guard self.isRunningFromApplicationsDirectory() else {
+            throw SystemProxyServiceError.helperRequiresInstallToApplications
+        }
+        try self.validateHelperSigningRequirements()
+    }
+
+    private func ensureHelperReadyForUse(installIfNeeded: Bool) async throws {
+        if ProxyHelperInstaller.installedHelperIsCurrent() {
+            return
+        }
+        guard installIfNeeded else {
+            throw SystemProxyServiceError.helperNotRegistered
+        }
+
+        try self.validateHelperEnvironment()
+        try await ProxyHelperInstaller.installBundledHelper()
+        guard ProxyHelperInstaller.installedHelperIsCurrent() else {
+            throw SystemProxyServiceError.helperInstallFailed("Helper version was not recorded.")
+        }
+        if try await self.triggerHelperDemandLaunchAndWait() {
+            return
+        }
+        throw SystemProxyServiceError.helperStartTimedOut
+    }
+
+    private func healthSnapshot(
+        helperInstalled: Bool,
+        processRunning: Bool,
+        error: Error?) -> SystemProxyHelperHealthSnapshot
+    {
+        SystemProxyHelperHealthSnapshot(
+            helperInstalled: helperInstalled,
+            processRunning: processRunning,
+            failureReason: error.map { self.helperFailureReason(for: $0) },
+            rawMessage: error.map { self.helperFailureMessage($0) })
+    }
+
+    private func helperFailureReason(for error: Error) -> SystemProxyHelperFailureReason {
+        guard let serviceError = error as? SystemProxyServiceError else {
+            return .unknown
+        }
+
+        switch serviceError {
+        case .helperNotBundled:
+            return .helperNotBundled
+        case .helperRequiresInstallToApplications:
+            return .appNotInApplications
+        case .helperNotRegistered:
+            return .helperNotRegistered
+        case .helperStartTimedOut:
+            return .helperStartTimedOut
+        case .helperAuthorizationCancelled:
+            return .helperAuthorizationCancelled
+        case .helperInstallFailed:
+            return .helperInstallFailed
+        case .helperConnectionFailed:
+            return .helperConnectionFailed
+        case .helperOperationFailed:
+            return .helperOperationFailed
+        case .invalidHost, .invalidPort:
+            return .unknown
+        }
+    }
+
+    private func isHelperBundledInMainApp() -> Bool {
+        let bundleURL = Bundle.main.bundleURL
+        return [ProxyHelperConstants.helperBundlePlist, ProxyHelperConstants.helperBundleProgram].allSatisfy {
+            FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent($0).path)
+        }
+    }
+
+    private func isRunningFromApplicationsDirectory() -> Bool {
+        let bundlePath = Bundle.main.bundleURL
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+            .path
+        return bundlePath.hasPrefix("/Applications/") && bundlePath.hasSuffix(".app")
+    }
+
+    private func triggerHelperDemandLaunchAndWait() async throws -> Bool {
+        do {
+            try await self.invokeHelperPing()
+        } catch {
+            guard self.isHelperConnectionFailure(error) else {
+                throw error
+            }
+        }
+
+        for attempt in 0..<self.helperLaunchRetryAttempts {
+            if try self.isHelperProcessRunning() {
+                return true
+            }
+            if attempt < self.helperLaunchRetryAttempts - 1 {
+                try await Task.sleep(nanoseconds: self.helperLaunchRetryDelayNanoseconds)
+            }
+        }
+
+        return false
+    }
+
+    private func invokeHelperPing() async throws {
+        try await self.invokeHelperOnce { helper, completion in
+            helper.ping { success, message in
+                completion(Self.mapHelperResult(success: success, message: message, value: ()))
+            }
+        }
+    }
+
+    private static func mapHelperResult<Value>(
+        success: Bool,
+        message: String?,
+        value: @autoclosure () -> Value) -> Result<Value, Error>
+    {
+        if success {
+            return .success(value())
+        }
+        return .failure(SystemProxyServiceError.helperOperationFailed(message ?? "Unknown helper error."))
+    }
+
+    private func isHelperProcessRunning() throws -> Bool {
+        let result = try self.runProcessSynchronously(
+            executable: "/usr/bin/pgrep",
+            arguments: ["-x", ProxyHelperConstants.machServiceName])
+        switch result.exitCode {
+        case 0:
+            return true
+        case 1:
+            return false
+        default:
+            throw SystemProxyServiceError.helperOperationFailed(result.combinedOutput)
+        }
+    }
+
+    private func invokeStateQuery() async throws -> Bool {
+        try await self.invokeBooleanQuery { helper, completion in
+            helper.getSystemProxyState(completion: completion)
+        }
+    }
+
+    private func invokeMutation(
+        _ invoke: @escaping (ProxyHelperProtocol, @escaping (Bool, String?) -> Void) -> Void) async throws
+    {
+        try await self.invokeHelper { helper, completion in
+            invoke(helper) { success, message in
+                completion(Self.mapHelperResult(success: success, message: message, value: ()))
+            }
+        }
+    }
+
+    private func invokeBooleanQuery(
+        _ invoke: @escaping (ProxyHelperProtocol, @escaping (Bool, Bool, String?) -> Void) -> Void) async throws
+        -> Bool
+    {
+        try await self.invokeHelper { helper, completion in
+            invoke(helper) { success, boolValue, message in
+                completion(Self.mapHelperResult(success: success, message: message, value: boolValue))
+            }
+        }
+    }
+
+    private func invokeActiveTargetQuery() async throws -> (host: String, port: Int)? {
+        try await self.invokeHelper { helper, completion in
+            helper.getSystemProxyActiveTarget { success, host, port, message in
+                let target: (host: String, port: Int)? = if let host,
+                                                            !host.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                                .isEmpty, port > 0
+                {
+                    (host: host, port: port)
+                } else {
+                    nil
+                }
+                completion(Self.mapHelperResult(success: success, message: message, value: target))
+            }
+        }
+    }
+
+    private func invokeExceptionsQuery() async throws -> [String] {
+        try await self.invokeHelper { helper, completion in
+            helper.getSystemProxyExceptions { success, serialized, message in
+                completion(Self.mapHelperResult(
+                    success: success,
+                    message: message,
+                    value: self.deserializeExceptions(serialized)))
+            }
+        }
+    }
+
+    private func formatProxyDisplay(host: String, port: Int) -> String {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedHost.contains(":"), !trimmedHost.hasPrefix("[") {
+            return "[\(trimmedHost)]:\(port)"
+        }
+        return "\(trimmedHost):\(port)"
+    }
+
+    private func serializeExceptions(_ exceptions: [String]) -> String {
+        exceptions.joined(separator: "\n")
+    }
+
+    private func deserializeExceptions(_ serialized: String?) -> [String] {
+        guard let serialized else { return [] }
+
+        var result: [String] = []
+        var seen: Set<String> = []
+
+        for value in serialized.components(separatedBy: .newlines) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            result.append(trimmed)
+        }
+
+        return result
+    }
+
+    private func helperFailureMessage(_ error: Error) -> String {
+        if let serviceError = error as? SystemProxyServiceError {
+            return serviceError.localizedDescription
+        }
+        return error.localizedDescription
+    }
+
+    private func isHelperConnectionFailure(_ error: Error) -> Bool {
+        if let serviceError = error as? SystemProxyServiceError,
+           case .helperConnectionFailed = serviceError
+        {
+            return true
+        }
+        return false
+    }
+
+    private struct ProcessResult {
+        let exitCode: Int32
+        let stdout: String
+        let stderr: String
+
+        var combinedOutput: String {
+            [self.stderr, self.stdout]
+                .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown command error."
+        }
+    }
+
+    private func runProcessSynchronously(executable: String, arguments: [String]) throws -> ProcessResult {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            throw SystemProxyServiceError.helperOperationFailed(error.localizedDescription)
+        }
+
+        let stdout = String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let stderr = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return ProcessResult(exitCode: process.terminationStatus, stdout: stdout, stderr: stderr)
+    }
+
+    private func invokeHelper<Value: Sendable>(
+        _ invoke: @escaping (ProxyHelperProtocol, @escaping (Result<Value, Error>) -> Void) -> Void) async throws
+        -> Value
+    {
+        do {
+            return try await self.invokeHelperOnce(invoke)
+        } catch {
+            guard self.isHelperConnectionFailure(error) else { throw error }
+            _ = try? await self.triggerHelperDemandLaunchAndWait()
+            return try await self.invokeHelperOnce(invoke)
+        }
+    }
+
+    private func invokeHelperOnce<Value: Sendable>(
+        _ invoke: @escaping (ProxyHelperProtocol, @escaping (Result<Value, Error>) -> Void) -> Void) async throws
+        -> Value
+    {
+        try await withCheckedThrowingContinuation { continuation in
+            let connection = self.makeConnection()
+            let box = ContinuationBox<Value>(continuation)
+            let timeoutWorkItem = DispatchWorkItem {
+                connection.invalidate()
+                box.resume(
+                    with: .failure(
+                        SystemProxyServiceError.helperConnectionFailed("Helper response timed out.")))
+            }
+            let timeoutInterval = DispatchTimeInterval.nanoseconds(Int(self.helperResponseTimeoutNanoseconds))
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                deadline: .now() + timeoutInterval,
+                execute: timeoutWorkItem)
+
+            guard let helper = connection.remoteObjectProxyWithErrorHandler({ error in
+                timeoutWorkItem.cancel()
+                connection.invalidate()
+                box.resume(with: .failure(SystemProxyServiceError.helperConnectionFailed(error.localizedDescription)))
+            }) as? ProxyHelperProtocol else {
+                timeoutWorkItem.cancel()
+                connection.invalidate()
+                box.resume(
+                    with: .failure(
+                        SystemProxyServiceError.helperConnectionFailed("Unable to create XPC proxy.")))
+                return
+            }
+
+            invoke(helper) { result in
+                timeoutWorkItem.cancel()
+                defer { connection.invalidate() }
+                box.resume(with: result)
+            }
+        }
+    }
+
+    func clearBlocking(_ target: ManagedProxyTarget, timeout: TimeInterval) -> Bool {
+        guard target.isLocal, ProxyHelperInstaller.installedHelperIsCurrent(),
+              let ports = try? self.validateAndResolvePorts(target.ports, requiresEnabledPort: true) else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        let cleared = OSAllocatedUnfairLock(initialState: false)
+        let connection = self.makeConnection()
+        defer { connection.invalidate() }
+        guard let helper = connection.remoteObjectProxyWithErrorHandler({ _ in semaphore.signal() })
+            as? ProxyHelperProtocol else { return false }
+        helper.clearSystemProxyIfMatching(host: target.host, httpPort: ports.httpPort,
+            httpsPort: ports.httpsPort, socksPort: ports.socksPort) { success, matched, _ in
+            cleared.withLock { $0 = success && matched }
+            semaphore.signal()
+        }
+        return semaphore.wait(timeout: .now() + timeout) == .success && cleared.withLock { $0 }
+    }
+
+    private func makeConnection() -> NSXPCConnection {
+        let connection = NSXPCConnection(
+            machServiceName: ProxyHelperConstants.machServiceName,
+            options: .privileged)
+        connection.remoteObjectInterface = NSXPCInterface(with: ProxyHelperProtocol.self)
+        if let team = self.signingTeamIdentifier(at: Bundle.main.bundleURL) {
+            connection.setCodeSigningRequirement(
+                "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"")
+        }
+        connection.activate()
+        return connection
+    }
+
+    private func validateHelperSigningRequirements() throws {
+        let helperURL = Bundle.main.bundleURL.appendingPathComponent(ProxyHelperConstants.helperBundleProgram)
+        let appTeam = self.signingTeamIdentifier(at: Bundle.main.bundleURL)
+        let helperTeam = self.signingTeamIdentifier(at: helperURL)
+        guard appTeam == helperTeam else {
+            throw SystemProxyServiceError.helperInstallFailed(
+                "App and helper Team ID mismatch (\(appTeam ?? "none") != \(helperTeam ?? "none")).")
+        }
+    }
+
+    private func signingTeamIdentifier(at url: URL) -> String? {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &staticCode) == errSecSuccess,
+              let staticCode
+        else { return nil }
+
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &info) == errSecSuccess,
+            let dict = info as? [String: Any]
+        else { return nil }
+
+        return dict[kSecCodeInfoTeamIdentifier as String] as? String
+    }
+}

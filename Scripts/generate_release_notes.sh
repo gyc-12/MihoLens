@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+  echo "Usage: $0 <tag> <version> [output_path]" >&2
+  exit 1
+fi
+
+tag="$1"
+version="$2"
+output_path="${3:-release.md}"
+changelog_path="CHANGELOG.md"
+
+if [[ ! -f "$changelog_path" ]]; then
+  echo "Missing $changelog_path" >&2
+  exit 1
+fi
+
+changelog_section="$(
+  python3 - "$changelog_path" "$version" <<'PY'
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+version = sys.argv[2]
+text = path.read_text(encoding="utf-8")
+pattern = re.compile(
+    rf"^##\s+v?{re.escape(version)}\s*$\n(.*?)(?=^##\s+|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+match = pattern.search(text)
+if not match:
+    sys.exit(1)
+section = match.group(1).strip()
+sys.stdout.write(section)
+PY
+)" || {
+  echo "Failed to find release notes for version ${version} in ${changelog_path}" >&2
+  exit 1
+}
+
+repo_url="https://github.com/${GITHUB_REPOSITORY}"
+download_base="${repo_url}/releases/download/${tag}"
+
+cat >"$output_path" <<EOF
+## 更新内容
+
+${changelog_section}
+
+### 📥 下载地址 (Downloads)
+
+请根据您的 Mac 处理器芯片选择对应的版本下载（普通用户建议下载带有 **[内置内核]** 的版本）：
+
+| 🖥 平台架构 (Architecture) | 📦 内置 Mihomo 内核 (默认推荐) | 🛠️ 无内核纯净版 (适合高阶用户) |
+| :--- | :--- | :--- |
+| ![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-M系列芯片-0071E3?style=flat-square&logo=apple&logoColor=white) | [MihoLens-${version}-apple-silicon.dmg](${download_base}/MihoLens-${version}-apple-silicon.dmg) | [MihoLens-${version}-apple-silicon-no-core.dmg](${download_base}/MihoLens-${version}-apple-silicon-no-core.dmg) |
+| ![Intel](https://img.shields.io/badge/Intel-x86__64-0071C5?style=flat-square&logo=intel&logoColor=white) | [MihoLens-${version}-intel.dmg](${download_base}/MihoLens-${version}-intel.dmg) | [MihoLens-${version}-intel-no-core.dmg](${download_base}/MihoLens-${version}-intel-no-core.dmg) |
+
+EOF

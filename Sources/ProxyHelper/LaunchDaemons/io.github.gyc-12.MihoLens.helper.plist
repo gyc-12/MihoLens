@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.github.gyc-12.MihoLens.helper</string>
+    <key>MachServices</key>
+    <dict>
+        <key>io.github.gyc-12.MihoLens.helper</key>
+        <true/>
+    </dict>
+    <key>Program</key>
+    <string>/Library/PrivilegedHelperTools/io.github.gyc-12.MihoLens.helper</string>
+</dict>
+</plist>

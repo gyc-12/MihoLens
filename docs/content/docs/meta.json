@@ -1,0 +1,25 @@
+{
+  "title": "MihoLens 文档",
+  "pages": [
+    "index",
+    "---入门---",
+    "quick-start",
+    "features",
+    "---使用---",
+    "configuration",
+    "daily-use",
+    "quick-routing-rules",
+    "routing-rule-editor",
+    "application-routing",
+    "routing-diagnostics",
+    "network-mode",
+    "settings",
+    "---进阶---",
+    "ssid-strategy",
+    "remote-machine",
+    "---帮助---",
+    "troubleshooting",
+    "changelog",
+    "about"
+  ]
+}

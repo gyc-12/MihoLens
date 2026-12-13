@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "releases": [
+    {
+      "version": "v0.1.0",
+      "summary": "MihoLens 首个版本系列，当前为 Beta 预览。应用独立安装，首次使用请导入 mihomo 配置或订阅。",
+      "categories": {
+        "feature": [
+          {
+            "text": "**菜单栏面板**：管理本地或远程核心、代理提供商、策略组及节点，支持中英文界面和六套图标。"
+          },
+          {
+            "text": "**原生分流**：按应用、域名或连接编辑 mihomo 规则，查看命中详情及策略链。"
+          },
+          {
+            "text": "**网络检测**：查看出口和站点状态，使用临时核心并发检测 Gemini、ChatGPT、Claude 和 Google 地区，筛选并选用节点。"
+          },
+          {
+            "text": "**流量统计**：按应用或域名查看日、周、月流量及代理和直连用量。"
+          },
+          {
+            "text": "**配置管理**：支持 YAML 导入、订阅更新、WebDAV 备份恢复和按 Wi-Fi 自动切换。"
+          }
+        ],
+        "improve": [],
+        "fix": []
+      }
+    }
+  ],
+  "generatedAt": "2026-12-12T16:25:55.906Z",
+  "source": "CHANGELOG.md"
+}
