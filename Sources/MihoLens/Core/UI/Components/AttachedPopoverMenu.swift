@@ -486,7 +486,8 @@ private struct SideAttachedPopoverHost<Content: View>: NSViewRepresentable {
         private func showOrUpdate() {
             guard
                 let anchorView,
-                let hostWindow
+                let hostWindow,
+                hostWindow.isVisible
             else { return }
 
             self.panel.appearance = hostWindow.effectiveAppearance

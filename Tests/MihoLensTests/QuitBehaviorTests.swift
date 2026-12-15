@@ -95,6 +95,80 @@ struct QuitBehaviorTests {
         #expect(!core.stopped && core.handoff == nil && core.isRunning)
     }
 
+    @Test(arguments: [false, true])
+    func quitPromptTemporarilyRemovesOccludingPanels(isPinned: Bool) throws {
+        let env = try NativeRuleTestEnvironment()
+        defer { env.clean() }
+        let model = env.model
+        let app = NSApplication.shared
+        let panel = Self.makeInvisibleQuitProbePanel()
+        let banner = Self.makeInvisibleQuitProbePanel()
+        defer { panel.orderOut(nil); banner.orderOut(nil) }
+        panel.collectionBehavior = isPinned ? [.canJoinAllSpaces] : [.transient, .moveToActiveSpace]
+        model.isPinned = isPinned
+        model.isPanelPresented = true
+        panel.orderFrontRegardless()
+        banner.orderFrontRegardless()
+        try #require(panel.isVisible && banner.isVisible)
+        let originalFrame = panel.frame
+        let originalContent = panel.contentView
+        let originalBehavior = panel.collectionBehavior
+        let activeBefore = app.isActive
+        func suspend() -> QuitPanelSuspension {
+            #expect(model.isAskingToQuit)
+            return QuitPanelSuspension(panel: panel, transientWindows: [banner])
+        }
+        let cancelled = !model.confirmUserQuit(
+            ask: { _ in
+                #expect(!panel.isVisible && !banner.isVisible)
+                #expect(model.isPanelPresented)
+                return false
+            },
+            suspendPanels: suspend)
+        #expect(cancelled && panel.isVisible && !banner.isVisible)
+        #expect(panel.contentView === originalContent && panel.frame == originalFrame)
+        #expect(panel.collectionBehavior == originalBehavior && model.isPinned == isPinned)
+        #expect(app.isActive == activeBefore)
+
+        model.coreActionState = .starting
+        let busyResult = model.confirmUserQuit(
+            ask: { _ in Issue.record("Unexpected confirmation while busy"); return true },
+            warn: { key in
+                #expect(key == "app.quit.busy")
+                #expect(!panel.isVisible)
+            },
+            suspendPanels: suspend)
+        #expect(!busyResult)
+        #expect(panel.isVisible)
+        model.coreActionState = .idle
+
+        let confirmed = model.confirmUserQuit(
+            ask: { _ in
+                #expect(!panel.isVisible)
+                return true
+            },
+            suspendPanels: suspend)
+        #expect(confirmed)
+        #expect(!panel.isVisible)
+
+        #expect(!model.confirmUserQuit(ask: { _ in false }, suspendPanels: suspend))
+        #expect(!panel.isVisible)
+    }
+
+    private static func makeInvisibleQuitProbePanel() -> NSPanel {
+        let panel = NSPanel(
+            contentRect: NSRect(x: -6000, y: -6000, width: 380, height: 540),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false)
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.level = .statusBar
+        return panel
+    }
+
     @Test(arguments: QuitBehavior.allCases)
     func confirmationControlsOnlyLocalOwnership(_ behavior: QuitBehavior) async throws {
         let core = QuitTestCore()

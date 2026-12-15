@@ -67,7 +67,10 @@ final class MihoLensAppDelegate: NSObject, NSApplicationDelegate {
         let reason = event?.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason))
             ?? event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
         if Self.isEndingSession(reason?.enumCodeValue) { return .terminateNow }
-        return self.appViewModel.confirmUserQuit(ask: self.quitPrompt) ? .terminateNow : .terminateCancel
+        let canQuit = self.appViewModel.confirmUserQuit(
+            ask: self.quitPrompt,
+            suspendPanels: { self.statusItemController?.suspendForQuitConfirmation() })
+        return canQuit ? .terminateNow : .terminateCancel
     }
 
     // Never hold up logout, restart or shutdown with an interactive prompt.

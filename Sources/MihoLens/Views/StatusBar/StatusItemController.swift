@@ -294,7 +294,18 @@ final class StatusItemController: NSObject {
         NSStatusBar.system.removeStatusItem(self.statusItem)
     }
 
+    func suspendForQuitConfirmation() -> QuitPanelSuspension {
+        SideAttachedPopoverRegistry.closeActivePopover()
+        let suspension = QuitPanelSuspension(panel: self.panel, transientWindows: [self.bannerPanel])
+        self.bannerDismissTask?.cancel()
+        self.bannerDismissTask = nil
+        self.appViewModel.statusItemBanner = nil
+        self.hideBanner()
+        return suspension
+    }
+
     func presentPopover(tab: RootTab? = nil) {
+        guard !self.appViewModel.isAskingToQuit else { return }
         if let tab {
             self.appViewModel.setActiveMenuTab(tab)
         }
@@ -305,7 +316,7 @@ final class StatusItemController: NSObject {
 
     @objc
     private func togglePopover(_ sender: AnyObject?) {
-        guard let button = statusItem.button else { return }
+        guard !self.appViewModel.isAskingToQuit, let button = statusItem.button else { return }
 
         if let event = NSApp.currentEvent, Self.isStatusItemContextEvent(event.type, modifiers: event.modifierFlags) {
             if self.panel.isVisible {
@@ -931,6 +942,11 @@ final class StatusItemController: NSObject {
     }
 
     private func presentBanner(_ banner: StatusItemBanner) {
+        guard self.appViewModel.statusItemBanner?.id == banner.id else { return }
+        guard !self.appViewModel.isAskingToQuit else {
+            self.appViewModel.statusItemBanner = nil
+            return
+        }
         self.ensureBannerContent(banner)
         self.placeBannerRelativeToStatusButton(self.statusItem.button)
 

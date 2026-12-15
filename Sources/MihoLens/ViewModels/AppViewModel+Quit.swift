@@ -20,6 +20,28 @@ struct QuitImpact: Equatable {
 }
 
 @MainActor
+struct QuitPanelSuspension {
+    private let panelToRestore: NSWindow?
+
+    init(panel: NSWindow, transientWindows: [NSWindow]) {
+        self.panelToRestore = panel.isVisible ? panel : nil
+        for window in transientWindows {
+            window.orderOut(nil)
+        }
+        panel.orderOut(nil)
+    }
+
+    func restore() {
+        guard let panelToRestore else { return }
+        if NSApp.isActive {
+            panelToRestore.makeKeyAndOrderFront(nil)
+        } else {
+            panelToRestore.orderFrontRegardless()
+        }
+    }
+}
+
+@MainActor
 extension AppViewModel {
     var quitImpact: QuitImpact {
         let pid: Int32?
@@ -44,11 +66,17 @@ extension AppViewModel {
 
     func confirmUserQuit(
         ask: ((QuitImpact) -> Bool)? = nil,
-        warn: ((String) -> Void)? = nil) -> Bool
+        warn: ((String) -> Void)? = nil,
+        suspendPanels: () -> QuitPanelSuspension? = { nil }) -> Bool
     {
         guard !self.isAskingToQuit else { return false }
         self.isAskingToQuit = true
-        defer { self.isAskingToQuit = false }
+        let suspension = suspendPanels()
+        var accepted = false
+        defer {
+            self.isAskingToQuit = false
+            if !accepted { suspension?.restore() }
+        }
 
         func cancel(_ key: String) -> Bool {
             if let warn {
@@ -88,6 +116,7 @@ extension AppViewModel {
                 return cancelHandoff(error as? BackgroundCoreHandoffFailure)
             }
         }
+        accepted = true
         return true
     }
 
