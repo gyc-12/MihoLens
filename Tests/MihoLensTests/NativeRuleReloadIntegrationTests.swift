@@ -550,7 +550,7 @@ struct NativeRuleReloadIntegrationTests {
         #expect(model.appliedProviderConfig?.data == (try Data(contentsOf: env.config)))
     }
 
-    private func availablePort() throws -> UInt16 {
+    func availablePort() throws -> UInt16 {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
         defer { close(descriptor) }

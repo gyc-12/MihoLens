@@ -172,7 +172,8 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
     var status: CoreLifecycleStatus { lock.withLock { storedStatus } }
     private var process: Process?
     private var stdoutHandle: FileHandle?
-    private var stderrHandle: FileHandle?
+    private var resumedCore: BackgroundCoreIdentity?
+    private var exitMonitor: DispatchSourceProcess?
     private var intentionalStop = false
     private let lock = NSLock()
     private let fileManager: FileManager
@@ -182,7 +183,7 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
     private let configValidationTimeout: TimeInterval
 
     var onLog: ((String) -> Void)?
-    var onTermination: ((Int32) -> Void)?
+    var onTermination: ((Int32?) -> Void)?
 
     var detectedBinaryPath: String? {
         try? self.resolveMihomoBinary()
@@ -190,7 +191,7 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
 
     var isRunning: Bool {
         self.lock.withLock {
-            self.process?.isRunning == true
+            self.process?.isRunning == true || self.resumedCore != nil
         }
     }
 
@@ -280,7 +281,10 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
 
     @discardableResult
     func start(configPath: String, controller: String) throws -> CoreLifecycleStatus {
-        if let runningPid = lock.withLock({ process?.isRunning == true ? process?.processIdentifier : nil }) {
+        let activePID = self.lock.withLock {
+            self.process?.isRunning == true ? self.process?.processIdentifier : self.resumedCore?.pid
+        }
+        if let runningPid = activePID {
             return .running(pid: runningPid)
         }
 
@@ -290,8 +294,9 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
         }
 
         let binary: String
-        do { binary = try resolveMihomoBinary() }
-        catch {
+        do {
+            binary = try self.resolveMihomoBinary()
+        } catch {
             lock.withLock { storedStatus = .failed(reason: error.localizedDescription) }
             throw error
         }
@@ -305,11 +310,10 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
         proc.arguments = args
 
         let stdout = Pipe()
-        let stderr = Pipe()
         proc.standardOutput = stdout
-        proc.standardError = stderr
+        proc.standardError = stdout
+        proc.standardInput = FileHandle.nullDevice
         self.wireLogPipe(stdout.fileHandleForReading)
-        self.wireLogPipe(stderr.fileHandleForReading)
 
         proc.terminationHandler = { [weak self] terminatedProcess in
             guard let self else { return }
@@ -320,7 +324,6 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
         do {
             try self.lock.withLock {
                 self.stdoutHandle = stdout.fileHandleForReading
-                self.stderrHandle = stderr.fileHandleForReading
                 try proc.run()
                 self.process = proc
                 self.storedStatus = .running(pid: proc.processIdentifier)
@@ -352,9 +355,13 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
     }
 
     func stop() {
-        let running: Process? = self.lock.withLock {
+        let (running, resumed) = self.lock.withLock {
             self.intentionalStop = true
-            return self.process
+            return (self.process, self.resumedCore)
+        }
+        if let resumed {
+            self.stopResumedCore(resumed)
+            return
         }
 
         guard let running else {
@@ -381,8 +388,9 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
 
         self.onLog?("[mihomo stop] force kill pid=\(running.processIdentifier)")
         _ = Darwin.kill(running.processIdentifier, SIGKILL)
-        _ = self.waitForProcessExit(running, timeout: 1.0)
-        self.handleProcessTermination(running, code: running.terminationStatus)
+        if self.waitForProcessExit(running, timeout: 1.0) {
+            self.handleProcessTermination(running, code: running.terminationStatus)
+        }
     }
 
     func stopAsync() async {
@@ -706,10 +714,100 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
 
     private func releasePipeHandlesLocked() {
         self.stdoutHandle?.readabilityHandler = nil
-        self.stderrHandle?.readabilityHandler = nil
         self.stdoutHandle?.closeFile()
-        self.stderrHandle?.closeFile()
         self.stdoutHandle = nil
-        self.stderrHandle = nil
+    }
+}
+
+extension MihomoProcessManager: BackgroundCoreManaging {
+    func leaveRunning(pid: Int32, context: BackgroundCoreContext) throws {
+        try self.lock.withLock {
+            let directory = self.workingDirectoryManager
+            guard self.storedStatus == .running(pid: pid), !self.intentionalStop,
+                  let identity = BackgroundCoreIdentity.capture(pid: pid, binary: directory.managedMihomoBinaryURL),
+                  self.resumedCore == identity ||
+                    (self.process?.isRunning == true && self.process?.processIdentifier == pid)
+            else { throw CocoaError(.executableNotLoadable) }
+
+            let record = BackgroundCoreRecord(identity: identity, context: context)
+            try record.save(in: directory)
+            if let handle = self.stdoutHandle {
+                // Closing a pipe under a Go program can terminate it on the next log (SIGPIPE).
+                // Pass the read end to a zero-storage drain that exits on EOF with this core.
+                handle.readabilityHandler = nil
+                let drain = Process()
+                drain.executableURL = URL(fileURLWithPath: "/bin/cat")
+                drain.standardInput = handle
+                drain.standardOutput = FileHandle.nullDevice
+                drain.standardError = FileHandle.nullDevice
+                do {
+                    try drain.run()
+                } catch {
+                    self.wireLogPipe(handle)
+                    BackgroundCoreRecord.remove(identity, in: directory)
+                    throw error
+                }
+                self.stdoutHandle = nil
+            }
+            self.exitMonitor?.cancel()
+            self.exitMonitor = nil
+            self.resumedCore = nil
+            self.process = nil
+            self.storedStatus = .stopped
+        }
+    }
+
+    func resumeBackgroundCore() -> BackgroundCoreResumption {
+        self.lock.withLock {
+            let directory = self.workingDirectoryManager
+            guard self.process == nil, self.resumedCore == nil,
+                  let record = BackgroundCoreRecord.read(in: directory) else { return .none }
+            let identity = record.identity
+            guard identity.matches(directory) else { return record.discard(in: directory) }
+            let monitor = DispatchSource.makeProcessSource(
+                identifier: identity.pid,
+                eventMask: .exit,
+                queue: self.lifecycleQueue)
+            monitor.setEventHandler { [weak self] in self?.resumedCoreExited(identity) }
+            monitor.activate()
+            guard identity.matches(directory) else {
+                monitor.cancel()
+                return record.discard(in: directory)
+            }
+            self.exitMonitor = monitor
+            self.resumedCore = identity
+            self.storedStatus = .running(pid: identity.pid)
+            return .running(record.context)
+        }
+    }
+
+    private func resumedCoreExited(_ identity: BackgroundCoreIdentity) {
+        let unexpected = self.lock.withLock {
+            guard self.resumedCore == identity else { return false }
+            self.exitMonitor?.cancel()
+            self.exitMonitor = nil
+            self.resumedCore = nil
+            self.storedStatus = .stopped
+            BackgroundCoreRecord.remove(identity, in: self.workingDirectoryManager)
+            let expected = self.intentionalStop
+            self.intentionalStop = false
+            return !expected
+        }
+        // A non-parent receives an exit event, not a waitpid status.
+        if unexpected { self.onTermination?(nil) }
+    }
+
+    private func stopResumedCore(_ identity: BackgroundCoreIdentity) {
+        for (signal, attempts) in [(SIGTERM, 40), (SIGKILL, 20)] {
+            guard identity.matches(self.workingDirectoryManager) else { break }
+            _ = Darwin.kill(identity.pid, signal)
+            for _ in 0..<attempts {
+                guard identity.matches(self.workingDirectoryManager) else { break }
+                usleep(50_000)
+            }
+        }
+        if !identity.matches(self.workingDirectoryManager) {
+            self.resumedCoreExited(identity)
+        }
     }
 }

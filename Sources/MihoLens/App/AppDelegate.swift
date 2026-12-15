@@ -2,7 +2,19 @@ import AppKit
 
 @MainActor
 final class MihoLensAppDelegate: NSObject, NSApplicationDelegate {
-    let appViewModel = AppViewModel(dependencies: .live)
+    let appViewModel: AppViewModel
+    private let quitPrompt: ((QuitImpact) -> Bool)?
+
+    override convenience init() {
+        self.init(appViewModel: AppViewModel(dependencies: .live))
+    }
+
+    init(appViewModel: AppViewModel, quitPrompt: ((QuitImpact) -> Bool)? = nil) {
+        self.appViewModel = appViewModel
+        self.quitPrompt = quitPrompt
+        super.init()
+    }
+
     private(set) lazy var commandsState = AppCommandsState(session: self.appViewModel)
     private var statusItemController: StatusItemController?
     private var windowObservers: [any NSObjectProtocol] = []
@@ -48,6 +60,20 @@ final class MihoLensAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         self.suppressNonPanelWindows()
         self.appViewModel.handleApplicationDidBecomeActive()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let reason = event?.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+            ?? event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+        if Self.isEndingSession(reason?.enumCodeValue) { return .terminateNow }
+        return self.appViewModel.confirmUserQuit(ask: self.quitPrompt) ? .terminateNow : .terminateCancel
+    }
+
+    // Never hold up logout, restart or shutdown with an interactive prompt.
+    static func isEndingSession(_ reason: OSType?) -> Bool {
+        guard let reason else { return false }
+        return [kAEShutDown, kAERestart, kAELogOut, kAEReallyLogOut].contains(reason)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

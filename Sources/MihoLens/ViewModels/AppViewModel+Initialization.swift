@@ -28,9 +28,9 @@ extension AppViewModel {
     }
 
     @discardableResult
-    func handleLocalCoreTermination(code: Int32) async -> String {
+    func handleLocalCoreTermination(code: Int32?) async -> String {
         self.localCoreExitGeneration += 1
-        let message = self.tr("log.process.terminated", code)
+        let message = code.map { self.tr("log.process.terminated", $0) } ?? self.tr("log.process.background_exit")
         self.appendLog(level: "error", message: message)
         self.appliedProviderConfig = nil
         let localTun = self.isRemoteTarget ? self.localSettingsBeforeRemoteSwitch?.tunEnabled == true : self.isTunEnabled
@@ -78,10 +78,13 @@ extension AppViewModel {
         self.ssidStrategyRules = loadPersistedSSIDStrategyRules()
         self.pruneSSIDStrategyRulesIfNeeded()
         self.remoteMachineStore.resetActiveTarget()
-        if let configPath = self.configService.selectedConfig?.path {
-            _ = self.applyExternalControllerFromSelectedConfigFile(configPath: configPath)
-        } else {
-            self.refreshControllerUIURL()
+        let resumed = self.resumeBackgroundCoreIfPresent()
+        if !resumed {
+            if let configPath = self.configService.selectedConfig?.path {
+                _ = self.applyExternalControllerFromSelectedConfigFile(configPath: configPath)
+            } else {
+                self.refreshControllerUIURL()
+            }
         }
         // UserDefaults is never a source of truth for the selected profile.
         self.scheduleNativeSnapshot()
@@ -95,7 +98,9 @@ extension AppViewModel {
             guard let self, self.isCurrentControllerSession(session) else { return }
             await self.refreshFromAPI(includeSlowCalls: true)
             guard self.isCurrentControllerSession(session) else { return }
-            if self.hasSystemProxyOpenIntent {
+            if resumed, self.managedProxyTarget != nil {
+                await self.refreshSystemProxyStatus()
+            } else if self.hasSystemProxyOpenIntent {
                 await self.refreshSystemProxyHelperStatus()
                 guard self.isCurrentControllerSession(session) else { return }
                 await self.refreshSystemProxyStatus()
@@ -108,7 +113,7 @@ extension AppViewModel {
         }
 
         self.startConfigDirectoryMonitoringIfNeeded()
-        if self.autoStartCore {
+        if self.autoStartCore, !resumed {
             if !self.shouldDeferAutoStartForMissingManagedCore() {
                 self.autoStartTask = Task { [weak self] in
                     await self?.attemptAutoStartIfNeeded()

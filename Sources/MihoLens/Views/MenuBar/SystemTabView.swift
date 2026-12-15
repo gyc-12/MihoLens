@@ -647,6 +647,14 @@ struct SystemTabView: TranslatingView {
                         symbol: item.symbol,
                         isOn: item.isOn)
                 }
+                self.settingsSelectionRow(.init(
+                    title: self.tr("ui.settings.quit_behavior"),
+                    symbol: "power",
+                    valueText: self.tr(self.appViewModel.quitBehavior.titleKey),
+                    options: QuitBehavior.allCases,
+                    optionTitle: { self.tr($0.titleKey) },
+                    isSelected: { self.appViewModel.quitBehavior == $0 },
+                    onSelect: { self.appViewModel.quitBehavior = $0 }))
                 self.settingsToggleRow(
                     self.tr("ui.settings.show_traffic_chart"),
                     symbol: "chart.xyaxis.line",

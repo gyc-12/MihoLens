@@ -74,6 +74,13 @@ final class AppViewModel: ObservableObject {
     }
 
     let connectionsStore = ConnectionsStore()
+    static let quitBehaviorKey = "miholens.app.quit_behavior"
+    @Published var quitBehavior: QuitBehavior {
+        didSet { self.defaults.set(self.quitBehavior.rawValue, forKey: Self.quitBehaviorKey) }
+    }
+    var isAskingToQuit = false
+    var didLeaveCoreRunning = false
+    var backgroundCoreNeedsRestart = false
     private static let autoCloseConnectionsKey = "miholens.proxy.auto_close_connections_on_switch"
     @Published var autoCloseConnectionsOnSwitch: Bool {
         didSet { self.defaults.set(self.autoCloseConnectionsOnSwitch, forKey: Self.autoCloseConnectionsKey) }
@@ -641,6 +648,7 @@ final class AppViewModel: ObservableObject {
     init(dependencies: AppDependencies, defaults: UserDefaults = .standard, controllerURLSession: URLSession? = nil) {
         self.controllerURLSession = controllerURLSession
         self.defaults = defaults
+        self.quitBehavior = defaults.string(forKey: Self.quitBehaviorKey).flatMap(QuitBehavior.init(rawValue:)) ?? .stopCore
         self.autoCloseConnectionsOnSwitch = defaults.object(forKey: Self.autoCloseConnectionsKey) as? Bool ?? true
         self.trafficStatisticsEnabled = defaults.object(forKey: Self.trafficStatisticsEnabledKey) as? Bool ?? true
         self.trafficStatisticsCollector = TrafficStatisticsCollector(databaseURL:

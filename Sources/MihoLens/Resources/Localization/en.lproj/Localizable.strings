@@ -168,6 +168,25 @@
 "ui.network.sort.total_desc" = "Total Traffic High to Low";
 
 "ui.settings.auto_start_core" = "Auto Start Core";
+"ui.settings.quit_behavior" = "When Quitting";
+"ui.settings.quit.stop" = "Stop Local Core";
+"ui.settings.quit.keep" = "Keep Core Running";
+"app.quit.title" = "Quit MihoLens?";
+"app.quit.action.keep" = "Quit App Only";
+"app.quit.action.stop" = "Quit and Stop Core";
+"app.quit.stop" = "The local mihomo core will stop. Connections using it will close.";
+"app.quit.keep" = "The local mihomo core will keep running. Reopen MihoLens to manage or stop it.";
+"app.quit.stopped" = "The local core isn’t running. Only MihoLens will quit.";
+"app.quit.proxy.keep" = "System proxy settings will stay unchanged.";
+"app.quit.proxy.stop" = "MihoLens will try to turn off the local system proxy it manages.";
+"app.quit.tun.keep" = "Local TUN will stay active.";
+"app.quit.tun.stop" = "Local TUN will stop with the core.";
+"app.quit.remote" = "The remote core will not be affected.";
+"app.quit.cancelled" = "Quit Cancelled";
+"app.quit.busy" = "The core or settings are being updated. Try again when the operation finishes.";
+"app.quit.changed" = "The core or proxy state changed. Please confirm again.";
+"app.quit.handoff_failed" = "MihoLens couldn’t safely leave the local core running. Try again, or choose Stop Local Core under Settings → When Quitting.";
+"app.quit.profile_changed" = "The background core is running, but its profile changed or is missing. Select a profile and restart the core to reconnect.";
 "ui.settings.launch_at_login" = "Start at Login";
 "ui.settings.menu_bar_style" = "Menu Bar Style";
 "ui.settings.language" = "UI Language";
@@ -332,6 +351,7 @@
 
 "log.system_proxy.cleanup_failed" = "Could not clear the local proxy (%@). Check System Settings → Network → Proxies and disable the old MihoLens ports.";
 "log.remote.rebind_failed" = "Cannot reach %@. Check the address, protocol and secret in Manage Machines.";
+"log.process.background_exit" = "The local mihomo core that was running in the background has exited.";
 "log.process.terminated" = "mihomo terminated with code %d";
 "log.working_dir_init_failed" = "Failed to initialize working directory: %@";
 "log.start.no_config" = "No config file selected";

@@ -1,0 +1,189 @@
+import AppKit
+import Foundation
+import Testing
+
+@testable import MihoLens
+
+private final class QuitTestCore: BackgroundCoreManaging, @unchecked Sendable {
+    var status = CoreLifecycleStatus.running(pid: 23456)
+    var isRunning: Bool {
+        if case .running = self.status { return true }
+        return false
+    }
+    var detectedBinaryPath: String? { nil }
+    var stopped = false
+    var handoff: BackgroundCoreContext?
+    var rejectHandoff = false
+    func validateConfigAsync(configPath: String) async throws {}
+    func startAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus { self.status }
+    func restartAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus { self.status }
+    func stop() { self.stopped = true; self.status = .stopped }
+    func stopAsync() async { self.stopImmediately() }
+    func leaveRunning(pid: Int32, context: BackgroundCoreContext) throws {
+        guard self.status == .running(pid: pid), !self.rejectHandoff else { throw CocoaError(.fileWriteUnknown) }
+        self.handoff = context
+    }
+    var expiredTarget: ManagedProxyTarget?
+    func resumeBackgroundCore() -> BackgroundCoreResumption {
+        if let expiredTarget { return .expired(expiredTarget) }
+        return self.handoff.map(BackgroundCoreResumption.running) ?? .none
+    }
+}
+
+@MainActor
+struct QuitBehaviorTests {
+    private let ports = SystemProxyPorts.resolve(mixedPort: 7890, httpPort: nil, socksPort: nil)
+
+    @Test func preferenceIsLocalPersistentAndDefaultsToStopping() throws {
+        let env = try NativeRuleTestEnvironment()
+        defer { env.clean() }
+        let original = try Data(contentsOf: env.config)
+        #expect(env.model.quitBehavior == .stopCore)
+        env.model.quitBehavior = .keepCore
+        let reopened = try NativeRuleTestEnvironment(defaults: env.defaults)
+        defer { reopened.clean() }
+        #expect(reopened.model.quitBehavior == .keepCore)
+        #expect(try Data(contentsOf: env.config) == original)
+        env.defaults.set("unknown", forKey: AppViewModel.quitBehaviorKey)
+        let future = try NativeRuleTestEnvironment(defaults: env.defaults)
+        defer { future.clean() }
+        #expect(future.model.quitBehavior == .stopCore)
+    }
+
+    @Test(arguments: QuitBehavior.allCases)
+    func cancelLeavesPanelProxyAndCoreUntouched(_ behavior: QuitBehavior) async throws {
+        let core = QuitTestCore()
+        let proxy = SimulatedProxy()
+        let env = try NativeRuleTestEnvironment(coreOverride: core, systemProxy: proxy)
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.quitBehavior = behavior
+        model.isPanelPresented = true
+        model.isTunEnabled = true
+        try await model.enableManagedSystemProxy(host: "127.0.0.1", ports: self.ports)
+        let session = model.controllerSessionID
+        let delegate = MihoLensAppDelegate(appViewModel: model) { impact in
+            let alert = model.quitAlert(impact)
+            #expect(alert.buttons.count == 2)
+            #expect(alert.buttons.last?.keyEquivalent == "\u{1b}")
+            #expect(alert.buttons.first?.title == model.tr(impact.keepRunning ? "app.quit.action.keep" : "app.quit.action.stop"))
+            #expect(alert.informativeText.contains(model.tr(impact.keepRunning ? "app.quit.proxy.keep" : "app.quit.proxy.stop")))
+            #expect(alert.informativeText.contains(model.tr(impact.keepRunning ? "app.quit.tun.keep" : "app.quit.tun.stop")))
+            #expect(!model.confirmUserQuit(ask: { _ in true }))
+            return false
+        }
+        let reply = delegate.applicationShouldTerminate(NSApplication.shared)
+        #expect(reply == .terminateCancel)
+        #expect(model.isPanelPresented && model.controllerSessionID == session)
+        #expect(proxy.snapshot.attempts == 0 && proxy.snapshot.current == self.ports)
+        #expect(!core.stopped && core.handoff == nil && core.isRunning)
+    }
+
+    @Test(arguments: QuitBehavior.allCases)
+    func confirmationControlsOnlyLocalOwnership(_ behavior: QuitBehavior) async throws {
+        let core = QuitTestCore()
+        let proxy = SimulatedProxy()
+        let env = try NativeRuleTestEnvironment(coreOverride: core, systemProxy: proxy)
+        let model = env.model
+        defer { env.clean() }
+        model.quitBehavior = behavior
+        try await model.enableManagedSystemProxy(host: "127.0.0.1", ports: self.ports)
+        let remote = RemoteMachine(name: "remote", host: "remote.invalid")
+        model.remoteMachineStore.addMachine(remote)
+        model.remoteMachineStore.selectTarget(.remote(remote))
+        model.isTunEnabled = true // Remote TUN must not be mistaken for local TUN.
+        let ok = model.confirmUserQuit(ask: { impact in
+            #expect(impact.remoteSelected && !impact.localTun && impact.localPID == 23456)
+            #expect(model.quitAlert(impact).informativeText.contains(model.tr("app.quit.remote")))
+            return true
+        })
+        #expect(ok && !core.stopped && proxy.snapshot.attempts == 0)
+        model.shutdownForTermination()
+        #expect(model.isTunEnabled)
+        #expect(core.stopped == (behavior == .stopCore))
+        #expect((core.handoff?.proxy?.ports == self.ports) == (behavior == .keepCore))
+        #expect((proxy.snapshot.current == self.ports) == (behavior == .keepCore))
+        #expect(env.defaults.bool(forKey: model.systemProxyEnabledOnQuitKey) == (behavior == .stopCore))
+    }
+
+    @Test func noCoreNeverClaimsItWillRunOrStartsIt() throws {
+        let env = try NativeRuleTestEnvironment()
+        defer { env.clean() }
+        let model = env.model
+        model.quitBehavior = .keepCore
+        let impact = model.quitImpact
+        #expect(impact.localPID == nil && !impact.keepRunning)
+        #expect(model.quitAlert(impact).informativeText == model.tr("app.quit.stopped"))
+        #expect(model.confirmUserQuit(ask: { $0 == impact }))
+        model.shutdownForTermination()
+        #expect(!model.processManager.isRunning && !model.didLeaveCoreRunning)
+    }
+
+    @Test func changingBusyAndUnhandoffableStatesCancelWithoutFallback() throws {
+        let core = QuitTestCore()
+        let env = try NativeRuleTestEnvironment(coreOverride: core)
+        defer { env.model.cancelOwnedTasks(); env.clean() }
+        let model = env.model
+        model.quitBehavior = .keepCore
+        var warnings = [String]()
+        model.coreActionState = .starting
+        #expect(!model.confirmUserQuit(ask: { _ in Issue.record("Unexpected prompt"); return true },
+                                       warn: { warnings.append($0) }))
+        model.coreActionState = .idle
+        #expect(!model.confirmUserQuit(ask: { _ in core.status = .running(pid: 123); return true },
+                                       warn: { warnings.append($0) }))
+        core.rejectHandoff = true
+        #expect(!model.confirmUserQuit(ask: { _ in true }, warn: { warnings.append($0) }))
+        #expect(warnings == ["app.quit.busy", "app.quit.changed", "app.quit.handoff_failed"])
+        #expect(!model.didLeaveCoreRunning && !core.stopped && core.handoff == nil)
+    }
+
+    @Test func sessionEndIsNotAnInteractiveQuit() {
+        #expect(!MihoLensAppDelegate.isEndingSession(nil))
+        #expect(!MihoLensAppDelegate.isEndingSession(kAEQuitAll))
+        for reason in [kAELogOut, kAEReallyLogOut, kAERestart, kAEShutDown] {
+            #expect(MihoLensAppDelegate.isEndingSession(reason))
+        }
+    }
+
+    @Test func changedProfileCannotBeTreatedAsTheAppliedBaseline() throws {
+        let core = QuitTestCore()
+        let env = try NativeRuleTestEnvironment(coreOverride: core)
+        defer { env.model.cancelOwnedTasks(); env.clean() }
+        core.handoff = .init(configDigest: Data("not-the-same".utf8), proxy: nil)
+        let model = env.model
+        #expect(model.resumeBackgroundCoreIfPresent())
+        #expect(model.backgroundCoreNeedsRestart && model.didAttemptAutoStart)
+        #expect(model.appliedProviderConfig == nil && model.startupErrorMessage != nil)
+        #expect(throws: APIError.self) { try model.clientOrThrow() }
+        #expect(!core.stopped)
+    }
+
+    @Test(arguments: [false, true])
+    func undoesOnlyMatchingProxyIfBackgroundCoreExited(takenOver: Bool) async throws {
+        let core = QuitTestCore()
+        core.status = .stopped
+        let target = ManagedProxyTarget(host: "127.0.0.1", ports: self.ports, isLocal: true)
+        core.expiredTarget = target
+        let proxy = SimulatedProxy()
+        try await proxy.enable(host: takenOver ? "external.invalid" : target.host, ports: self.ports)
+        let env = try NativeRuleTestEnvironment(coreOverride: core, systemProxy: proxy)
+        defer { env.model.cancelOwnedTasks(); env.clean() }
+        #expect(!env.model.resumeBackgroundCoreIfPresent())
+        #expect((proxy.snapshot.current != nil) == takenOver)
+        #expect(env.defaults.bool(forKey: env.model.systemProxyEnabledOnQuitKey) == !takenOver)
+    }
+
+    @Test func invalidReceiptNeverAttachesToUnrelatedPID() throws {
+        let env = try NativeRuleTestEnvironment()
+        defer { env.clean() }
+        let directory = env.model.workingDirectoryManager
+        let record = BackgroundCoreRecord(identity: .init(pid: getpid(), seconds: 1, microseconds: 1),
+                                          context: .init(configDigest: nil, proxy: nil))
+        try record.save(in: directory)
+        let manager = MihomoProcessManager(workingDirectoryManager: directory)
+        #expect(manager.resumeBackgroundCore() == .none)
+        #expect(!manager.isRunning && manager.status == .stopped)
+        #expect(BackgroundCoreRecord.read(in: directory) == nil)
+    }
+}

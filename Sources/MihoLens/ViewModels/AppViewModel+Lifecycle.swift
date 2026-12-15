@@ -116,6 +116,7 @@ extension AppViewModel {
     }
 
     private func beginLocalControllerSession() {
+        self.backgroundCoreNeedsRestart = false
         self.cancelPolling()
         self.invalidateControllerSession()
         self.modeSwitchInFlight = false
@@ -258,17 +259,18 @@ extension AppViewModel {
     }
 
     func quitApp() async {
-        self.prepareForTermination()
-        self.isPanelPresented = false
-        for window in NSApplication.shared.windows {
-            window.orderOut(nil)
-        }
+        // AppKit routes panel, menu and Command-Q through applicationShouldTerminate.
         NSApplication.shared.terminate(nil)
     }
 
     func shutdownForTermination() {
-        self.prepareForTermination()
+        self.cancelOwnedTasks()
+        self.flushPendingMihomoLogsIfNeeded()
+        self.miholensLogStore?.flush()
+        self.mihomoLogStore?.flush()
         self.trafficStatisticsCollector.flushSynchronously()
+        self.defaults.removeObject(forKey: self.systemProxyEnabledOnQuitKey)
+        guard !self.didLeaveCoreRunning else { return }
         if let target = self.managedProxyTarget, target.isLocal {
             let cleared = self.systemProxyService.clearBlocking(target, timeout: 2.0)
             self.defaults.set(cleared, forKey: self.systemProxyEnabledOnQuitKey)
@@ -302,14 +304,6 @@ extension AppViewModel {
         self.mihomoLogFlushTask = nil
         self.autoStartTask?.cancel()
         self.autoStartTask = nil
-    }
-
-    private func prepareForTermination() {
-        self.defaults.set(self.managedProxyTarget?.isLocal == true, forKey: self.systemProxyEnabledOnQuitKey)
-        self.cancelOwnedTasks()
-        self.flushPendingMihomoLogsIfNeeded()
-        self.miholensLogStore?.flush()
-        self.mihomoLogStore?.flush()
     }
 
     func applyAppAppearance() {

@@ -31,12 +31,12 @@ struct NativeRuleTestEnvironment {
     let config: URL
     init(realCoreBinary: String? = nil, coreOverride: (any MihomoControlling)? = nil, defaults: UserDefaults? = nil,
          systemProxy: any SystemProxyServicing = SystemProxyService(),
-         session: URLSession = URLSession(configuration: .ephemeral)) throws {
-        self.home = FileManager.default.temporaryDirectory.appendingPathComponent("native-rule-ui-\(UUID().uuidString)")
+         session: URLSession = URLSession(configuration: .ephemeral), reopening home: URL? = nil) throws {
+        self.home = home ?? FileManager.default.temporaryDirectory.appendingPathComponent("native-rule-ui-\(UUID().uuidString)")
         let working = WorkingDirectoryManager(homeDirectory: self.home)
         try working.bootstrapDirectories()
         self.config = working.configDirectoryURL.appendingPathComponent("personal.yaml")
-        try Data(
+        let template = Data(
             """
             proxy-groups:
               - {name: 香港节点, type: select, proxies: [DIRECT], hidden: true}
@@ -48,7 +48,8 @@ struct NativeRuleTestEnvironment {
               - RULE-SET,examples,OpenAI
               - MATCH,DIRECT
             """.utf8
-        ).write(to: self.config)
+        )
+        if home == nil { try template.write(to: self.config, options: .withoutOverwriting) }
         let configService = ConfigService(
             configManager: ConfigDirectoryManager(workingDirectoryManager: working),
             configImportService: ConfigImportService(downloadSession: session))

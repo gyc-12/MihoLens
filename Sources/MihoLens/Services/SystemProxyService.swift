@@ -88,7 +88,7 @@ private final class ContinuationBox<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-struct ManagedProxyTarget: Equatable, Sendable {
+struct ManagedProxyTarget: Equatable, Sendable, Codable {
     let host: String
     let ports: SystemProxyPorts
     let isLocal: Bool

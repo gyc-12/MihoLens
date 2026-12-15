@@ -75,6 +75,10 @@ extension AppViewModel {
     }
 
     func ensureAPIClient() {
+        guard self.isRemoteTarget || !self.backgroundCoreNeedsRestart else {
+            self.apiClient = nil
+            return
+        }
         if let apiClient, apiClient.controller == controller, apiClient.secret == controllerSecret { return }
         apiClient = MihomoAPIService(controller: controller, secret: controllerSecret, session: self.controllerURLSession)
     }

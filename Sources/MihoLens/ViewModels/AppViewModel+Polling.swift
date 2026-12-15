@@ -22,7 +22,8 @@ extension AppViewModel {
 
     private var canAcquireControllerData: Bool {
         guard !isConfiguringConnectionTarget else { return false }
-        return isRemoteTarget || (processManager.isRunning && lifecycle.phase != .connecting && coreActionState != .stopping)
+        return isRemoteTarget || (!backgroundCoreNeedsRestart && processManager.isRunning
+            && lifecycle.phase != .connecting && coreActionState != .stopping)
     }
 
     func refreshFromAPI(includeSlowCalls: Bool) async {

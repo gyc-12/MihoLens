@@ -170,6 +170,25 @@
 "ui.network.sort.total_desc" = "总流量高到低";
 
 "ui.settings.auto_start_core" = "内核自启";
+"ui.settings.quit_behavior" = "退出方式";
+"ui.settings.quit.stop" = "同时停止内核";
+"ui.settings.quit.keep" = "保留内核运行";
+"app.quit.title" = "确认退出 MihoLens？";
+"app.quit.action.keep" = "仅退出 MihoLens";
+"app.quit.action.stop" = "退出并停止内核";
+"app.quit.stop" = "本机 mihomo 内核也会停止，正在使用它的连接将断开。";
+"app.quit.keep" = "本机 mihomo 内核会继续运行。重新打开 MihoLens 即可管理或停止内核。";
+"app.quit.stopped" = "本机内核未运行，本次只退出 MihoLens。";
+"app.quit.proxy.keep" = "本机系统代理设置将保持不变。";
+"app.quit.proxy.stop" = "将尝试关闭由 MihoLens 管理的本机系统代理。";
+"app.quit.tun.keep" = "本机 TUN 将继续工作。";
+"app.quit.tun.stop" = "本机 TUN 将随内核停止。";
+"app.quit.remote" = "远端内核不受影响。";
+"app.quit.cancelled" = "已取消退出";
+"app.quit.busy" = "正在切换内核或保存设置，完成后请再试。";
+"app.quit.changed" = "内核或代理状态已变化。请重新确认退出。";
+"app.quit.handoff_failed" = "无法安全保留本机内核，MihoLens 尚未退出。请重试，或在「设置 → 退出方式」中选择「同时停止内核」。";
+"app.quit.profile_changed" = "后台内核仍在运行，但配置文件已变更或缺失。请重新选择配置并重启内核后再连接。";
 "ui.settings.launch_at_login" = "开机自启";
 "ui.settings.menu_bar_style" = "状态栏样式";
 "ui.settings.language" = "界面语言";
@@ -334,6 +353,7 @@
 
 "log.system_proxy.cleanup_failed" = "本机代理清理失败（%@）。请在系统设置 → 网络 → 代理中检查并关闭原 MihoLens 端口。";
 "log.remote.rebind_failed" = "无法连接 %@。请在机器管理中检查地址、协议和密钥。";
+"log.process.background_exit" = "原本在后台运行的本机 mihomo 内核已退出。";
 "log.process.terminated" = "mihomo 已退出，退出码 %d";
 "log.working_dir_init_failed" = "初始化工作目录失败: %@";
 "log.start.no_config" = "未选择配置文件";
