@@ -7,7 +7,9 @@ extension AppViewModel {
     }
 
     func configureModalWindow(_ window: NSWindow) {
-        window.level = .statusBar
+        // The panel and banner can order themselves front at .statusBar during runModal().
+        let panelLevel = NSWindow.Level.statusBar
+        window.level = self.isAskingToQuit ? .init(rawValue: panelLevel.rawValue + 1) : panelLevel
         window.collectionBehavior.insert(.moveToActiveSpace)
     }
 

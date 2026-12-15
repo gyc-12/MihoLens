@@ -64,6 +64,20 @@ struct QuitBehaviorTests {
         let session = model.controllerSessionID
         let delegate = MihoLensAppDelegate(appViewModel: model) { impact in
             let alert = model.quitAlert(impact)
+            model.configureModalWindow(alert.window)
+            #expect(alert.window.level.rawValue > NSWindow.Level.statusBar.rawValue)
+            #expect(alert.window.collectionBehavior.contains(.moveToActiveSpace))
+            #expect(alert.window.canBecomeKey)
+            #expect(model.hasPresentedSheetContext)
+            for hasSidePopover in [false, true] {
+                #expect(StatusItemController.resolveShortcutAction(
+                    keyCode: 53, characters: nil, modifiers: [], isPinned: false,
+                    hasAttachedSheet: model.hasPresentedSheetContext, hasSidePopover: hasSidePopover,
+                    isEditingText: false, currentTab: .proxy) == nil)
+            }
+            #expect(!StatusItemController.shouldDismissPopoverOnOutsideClick(
+                isPinned: false, hasAttachedSheet: false,
+                hasModalEditorContext: model.hasPresentedSheetContext, isReadingBrowser: false))
             #expect(alert.buttons.count == 2)
             #expect(alert.buttons.last?.keyEquivalent == "\u{1b}")
             #expect(alert.buttons.first?.title == model.tr(impact.keepRunning ? "app.quit.action.keep" : "app.quit.action.stop"))
@@ -74,6 +88,7 @@ struct QuitBehaviorTests {
         }
         let reply = delegate.applicationShouldTerminate(NSApplication.shared)
         #expect(reply == .terminateCancel)
+        #expect(!model.hasPresentedSheetContext)
         #expect(model.isPanelPresented && model.controllerSessionID == session)
         #expect(proxy.snapshot.attempts == 0 && proxy.snapshot.current == self.ports)
         #expect(!core.stopped && core.handoff == nil && core.isRunning)

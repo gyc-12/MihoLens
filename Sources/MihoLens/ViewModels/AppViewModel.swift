@@ -301,7 +301,9 @@ final class AppViewModel: ObservableObject {
     @Published var proxyGroupDetailName: String?
 
     var hasPresentedSheetContext: Bool {
-        self.quickRuleEditorContext != nil
+        // An app-modal quit alert has no sheet parent; leave Esc and outside clicks to AppKit.
+        self.isAskingToQuit
+            || self.quickRuleEditorContext != nil
             || self.applicationRuleEditorContext != nil
             || self.proxyProviderEditorContext != nil
             || self.groupEditorContext != nil
