@@ -222,6 +222,7 @@ struct LogsTabView: TranslatingView {
         }
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .disabled(!self.appViewModel.canEditCoreFlags)
         .help(self.tr("ui.settings.log_level"))
     }
 

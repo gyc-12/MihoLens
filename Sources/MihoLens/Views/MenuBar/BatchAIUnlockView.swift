@@ -746,6 +746,8 @@ struct BatchAIUnlockView: TranslatingView {
             self.tr("ui.batch_unlock.error.config_unavailable")
         case .noTestableNodes:
             self.emptyNodesMessage
+        case .probeStalled:
+            self.tr("ui.batch_unlock.error.stalled")
         case let .probeStartupFailed(detail):
             self.tr("ui.batch_unlock.error.startup_failed", detail)
         }

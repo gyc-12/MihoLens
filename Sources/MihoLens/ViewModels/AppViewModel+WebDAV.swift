@@ -39,8 +39,11 @@ extension AppViewModel {
             let api = try self.clientOrThrow()
             let runtime: [String: JSONValue] = try await api.request(.getConfigs)
             let baseline = self.appliedProviderConfig?.data ?? original
+            let requireListener = self.requiresSystemProxyListener
             (updated, previous) = try await Task.detached(priority: .utility) {
-                try (service.reloadPayload(change.updated, runtime: runtime), service.reloadPayload(baseline, runtime: runtime))
+                try (service.reloadPayload(change.updated, runtime: runtime, settingsFromFile: NativeCoreSettingsService.profileLoadKeys,
+                                           requireProxyListener: requireListener),
+                     service.reloadPayload(baseline, runtime: runtime))
             }.value
             try checkContext()
             client = api
@@ -58,7 +61,10 @@ extension AppViewModel {
                 try await client.requestNoResponse(.putConfigs(force: false, path: "", payload: payload))
             }.value
         })
-        if let activeChange { rememberAppliedProviderConfig(url: activeChange.url, data: activeChange.updated) }
+        if let activeChange {
+            rememberAppliedProviderConfig(url: activeChange.url, data: activeChange.updated)
+            await refreshAppliedProfileSettings(activeChange.updated)
+        }
         return safety
     }
 }

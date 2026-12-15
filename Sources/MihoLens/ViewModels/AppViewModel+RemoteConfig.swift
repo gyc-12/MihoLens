@@ -38,7 +38,7 @@ extension AppViewModel {
         }
 
         do {
-            _ = try await self.replaceNativeConfig(at: targetURL) {
+            _ = try await self.replaceNativeConfig(at: targetURL, fromSubscription: true) {
                 try await self.downloadRemoteConfigData(from: remoteURL, userAgent: self.remoteSubscriptionUserAgent())
             }
 
@@ -267,7 +267,7 @@ extension AppViewModel {
             guard let remoteURL = URL(string: source.urlString), isSupportedRemoteConfigURL(remoteURL),
                   let target = configService.availableConfigs.first(where: { $0.lastPathComponent == fileName }),
                   target.deletingLastPathComponent() == directory else { throw QuickRuleError.invalidConfig }
-            let result = try await replaceNativeConfig(at: target) {
+            let result = try await replaceNativeConfig(at: target, fromSubscription: true) {
                 try await self.downloadRemoteConfigData(from: remoteURL, userAgent: self.remoteSubscriptionUserAgent())
             }
             phase = .idle

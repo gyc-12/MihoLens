@@ -45,6 +45,18 @@ struct NativeRuleEditorContext: Identifiable {
     let document: NativeRuleDocument
     let entry: NativeRuleEntry
     let isSubscription: Bool
+    var insertionIndex: Int?
+    var overrideSource: String?
+    var session: UUID?
+    var revision: UInt64?
+
+    static func insertion(document: NativeRuleDocument, at index: Int, raw: String = "DOMAIN,,DIRECT",
+                          isSubscription: Bool, source: String? = nil, session: UUID?, revision: UInt64?) -> Self {
+        let entry = NativeRuleEntry(index: index, raw: raw, isCustom: true,
+                                    sourcePath: document.configURL.standardizedFileURL.resolvingSymlinksInPath().path)
+        return Self(document: document, entry: entry, isSubscription: isSubscription, insertionIndex: index,
+                    overrideSource: source, session: session, revision: revision)
+    }
 }
 
 /// Split the *outer* rule only. Commas inside logical expressions are not policy separators.

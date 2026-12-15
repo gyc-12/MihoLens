@@ -256,6 +256,300 @@ struct NativeRuleReloadIntegrationTests {
         #expect(model.displayedRuleItems.first?.nativeEntry?.isCustom == false)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func offlineStarterAndPortableCoreSwitchesUseAnIsolatedMihomo() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let env = try NativeRuleTestEnvironment(realCoreBinary: binary)
+        let model = env.model
+        defer {
+            model.cancelOwnedTasks()
+            model.stopConfigDirectoryMonitoring()
+            model.processManager.stopImmediately()
+            env.clean()
+        }
+        model.seedBundledConfigIfNeeded()
+        let stock = env.config.deletingLastPathComponent().appendingPathComponent("MihoLens.yaml")
+        try await model.processManager.validateConfig(configPath: stock.path)
+        let home = stock.deletingLastPathComponent().deletingLastPathComponent()
+        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("GeoSite.dat").path))
+        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("Country.mmdb").path))
+        // An interrupted download may have left a partial GeoSite database in the old home.
+        let partial = Data([0x0a, 0xcb, 0x1f, 0x0a])
+        let geo = home.appendingPathComponent("GeoSite.dat")
+        try partial.write(to: geo)
+        try await model.processManager.validateConfig(configPath: stock.path)
+        #expect(try Data(contentsOf: geo) == partial)
+        // All proxy inbounds stay disabled. Only an ephemeral loopback controller is used.
+        let controller = "127.0.0.1:\(try self.availablePort())"
+        let data = Data("""
+        mixed-port: 0
+        bind-address: 127.0.0.1
+        allow-lan: false # LAN
+        ipv6: false # independent from DNS
+        tcp-concurrent: false
+        dns: {enable: false, ipv6: false}
+        tun: {enable: false}
+        rules: ['MATCH,DIRECT']
+        """.utf8)
+        try data.write(to: env.config)
+        model.controller = controller
+        model.settingsMixedPort = "0"
+        model.statusBarDisplayMode = .iconOnly
+        model.trafficStatisticsEnabled = false
+        let stale = model.currentEditableSettingsSnapshot()
+        func launch() async throws -> CoreLifecycleStatus {
+            let status = try await model.processManager.startAsync(configPath: env.config.path, controller: controller)
+            model.controller = controller
+            model.apiClient = MihomoAPIService(controller: controller, secret: nil)
+            let client = try model.clientOrThrow()
+            try await CoreLifecycleCoordinator.waitForController(client, process: model.processManager, expected: status)
+            model.rememberAppliedProviderConfig(url: env.config, data: try Data(contentsOf: env.config))
+            model.defaults.set(env.config.path, forKey: model.lastSuccessfulConfigPathKey)
+            return status
+        }
+        let status = try await launch()
+        model.startConfigDirectoryMonitoringIfNeeded()
+        for flag in [AppViewModel.EditableCoreSetting.allowLan, .ipv6, .tcpConcurrent] {
+            await model.applyEditableCoreSetting(flag, to: true)
+            try #require(model.settingsErrorMessage == nil, "\(model.settingsErrorMessage ?? "")")
+            #expect(model.boolValue(for: flag))
+        }
+        let saved = try String(contentsOf: env.config, encoding: .utf8)
+        #expect(saved.contains("allow-lan: true # LAN") && saved.contains("ipv6: true # independent"))
+        #expect(saved.contains("tcp-concurrent: true") && saved.contains("dns: {enable: false, ipv6: false}"))
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(model.processManager.status == status && !model.pendingConfigChangeRestart)
+        model.stopConfigDirectoryMonitoring()
+        await model.processManager.stopAsync()
+        _ = try await launch()
+        model.applyEditableSettingsSnapshotToUI(stale)
+        let state = try await model.fetchRuntimeConfigSnapshot()
+        #expect(state.allowLan == true && state.ipv6 == true && state.tcpConcurrent == true)
+        #expect(state.mixedPort == 0 && state.tunEnabled == false)
+        #expect(try !NativeDNSSettingsService().read(configURL: env.config).dnsIPv6)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func nativeSettingsRoundTripThroughActualStartupAndRestart() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let env = try NativeRuleTestEnvironment(realCoreBinary: binary, systemProxy: SimulatedProxy())
+        let model = env.model
+        defer {
+            model.cancelOwnedTasks()
+            model.stopConfigDirectoryMonitoring()
+            model.processManager.stopImmediately()
+            env.clean()
+        }
+        let control = try availablePort()
+        let initial = """
+        external-controller: 127.0.0.1:\(control)
+        allow-lan: false
+        bind-address: 127.0.0.1
+        mixed-port: 0  # local
+        mode: rule
+        log-level: info
+        ipv6: false
+        tun: {enable: false, stack: mixed}
+        dns: {enable: false, ipv6: false}
+        rules: ['MATCH,DIRECT']
+        """
+        try Data(initial.utf8).write(to: env.config)
+        model.settingsMixedPort = "45678"
+        model.currentMode = .global
+        model.settingsLogLevel = "debug"
+        model.persistEditableSettingsSnapshot()
+        model.statusBarDisplayMode = .iconOnly
+        model.trafficStatisticsEnabled = false
+        model.autoCloseConnectionsOnSwitch = false
+        model.activeMenuTab = .system
+        await model.startCore(trigger: .auto)
+        try #require(model.processManager.isRunning && model.apiStatus == .healthy)
+        let pid = model.processManager.status
+        #expect(model.settingsMixedPort == "0" && model.currentMode == .rule && model.settingsLogLevel == "info")
+        model.startConfigDirectoryMonitoringIfNeeded()
+        await model.switchMode(to: .direct)
+        try #require(model.currentMode == .direct, "\(model.settingsErrorMessage ?? "mode not applied")")
+        await model.applyEditableCoreSetting(.logLevel, to: "warning")
+        try #require(model.settingsLogLevel == "warning", "\(model.settingsErrorMessage ?? "log level not applied")")
+        let inbound = try availablePort()
+        model.settingsMixedPort = String(inbound)
+        await model.applyProxyPorts()
+        try #require(model.mixedPort == Int(inbound), "\(model.settingsErrorMessage ?? "port not applied")")
+        let saved = try String(contentsOf: env.config, encoding: .utf8)
+        #expect(saved.contains("mixed-port: \(inbound)  # local") && saved.contains("mode: direct"))
+        #expect(saved.contains("log-level: warning") && !saved.contains("socks-port:"))
+        model.settingsMixedPort = "0"
+        await model.applyProxyPorts()
+        #expect(model.mixedPort == 0)
+        await model.applyNativeDNSIPv6(true)
+        try #require(model.nativeDNSSnapshot?.dnsIPv6 == true, "\(model.settingsErrorMessage ?? "dns not persisted")")
+        #expect(!model.settingsIPv6)
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(model.processManager.status == pid && !model.pendingConfigChangeRestart)
+        model.stopConfigDirectoryMonitoring()
+        model.settingsMixedPort = "45678"
+        model.settingsLogLevel = "debug"
+        model.currentMode = .global
+        await model.restartCore()
+        let actual = try await model.fetchRuntimeConfigSnapshot()
+        #expect(model.processManager.status != pid && model.processManager.isRunning)
+        #expect(actual.mode?.lowercased() == "direct" && actual.logLevel == "warning" && actual.mixedPort == 0)
+        #expect(actual.allowLan == false && actual.tunEnabled == false && actual.ipv6 == false)
+        #expect(model.settingsMixedPort == "0" && model.currentMode == .direct && model.settingsLogLevel == "warning")
+        #expect(try NativeDNSSettingsService().read(configURL: env.config).dnsIPv6)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func customRuleDeletionAppliesToMatchingCoreOnlyAndKeepsPID() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let env = try NativeRuleTestEnvironment(realCoreBinary: binary)
+        let model = env.model
+        defer {
+            model.cancelOwnedTasks()
+            model.stopConfigDirectoryMonitoring()
+            model.processManager.stopImmediately()
+            env.clean()
+        }
+        let controller = "127.0.0.1:\(try availablePort())"
+        let data = Data("""
+        mixed-port: 0
+        allow-lan: false
+        mode: rule
+        log-level: silent
+        tun: {enable: false}
+        rules:
+          - DOMAIN,a.example,REJECT # miholens:custom
+          - MATCH,DIRECT # miholens:custom
+        """.utf8)
+        try data.write(to: env.config)
+        model.refreshNativeRuleDocument()
+        let status = try await model.processManager.startAsync(configPath: env.config.path, controller: controller)
+        model.controller = controller
+        let client = MihomoAPIService(controller: controller, secret: nil)
+        model.apiClient = client
+        try await CoreLifecycleCoordinator.waitForController(client, process: model.processManager, expected: status)
+        model.defaults.set(env.config.path, forKey: model.lastSuccessfulConfigPathKey)
+        model.rememberAppliedProviderConfig(url: env.config, data: data)
+        let before: RulesSummary = try await client.request(.rules)
+        model.ruleItems = before.rules
+        try #require(model.nativeRulesMatchRuntime)
+        let entry = try #require(model.displayedRuleItems.first?.nativeEntry)
+        model.startConfigDirectoryMonitoringIfNeeded()
+        let result = try await model.deleteNativeRule(entry, revision: model.nativeRuleDocumentRevision) { _, _ in true }
+        #expect(result?.applied == true)
+        let after: RulesSummary = try await client.request(.rules)
+        #expect(after.rules.count == 1 && after.rules.first?.proxy == "DIRECT")
+        #expect(model.displayedRuleItems.count == 1 && model.nativeRulesMatchRuntime)
+        #expect(model.appliedProviderConfig?.data == (try Data(contentsOf: env.config)))
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(model.processManager.status == status && !model.pendingConfigChangeRestart)
+        model.stopConfigDirectoryMonitoring()
+        // A second local file must never be applied to the first file's running core.
+        let other = env.config.deletingLastPathComponent().appendingPathComponent("other.yaml")
+        try Data("rules:\n  - MATCH,DIRECT # miholens:custom\n".utf8).write(to: other)
+        model.reloadConfigFileList()
+        model.commitSelection(other)
+        model.refreshNativeRuleDocument()
+        let second = try #require(model.displayedRuleItems.first?.nativeEntry)
+        let saved = try await model.deleteNativeRule(second, revision: model.nativeRuleDocumentRevision) { _, _ in true }
+        #expect(saved?.applied == false)
+        #expect(try String(contentsOf: other, encoding: .utf8) == "rules: []\n")
+        let unchanged: RulesSummary = try await client.request(.rules)
+        #expect(unchanged.rules.count == 1 && unchanged.rules.first?.proxy == "DIRECT")
+        #expect(model.processManager.status == status)
+
+        // Deleting the final entry in the *active* file must also clear the core's rules.
+        model.commitSelection(env.config)
+        model.refreshNativeRuleDocument()
+        let final = try #require(model.displayedRuleItems.first?.nativeEntry)
+        let cleared = try await model.deleteNativeRule(final, revision: model.nativeRuleDocumentRevision) { _, _ in true }
+        let empty: RulesSummary = try await client.request(.rules)
+        #expect(cleared?.applied == true && empty.rules.isEmpty && model.displayedRuleItems.isEmpty)
+        #expect(try String(contentsOf: env.config, encoding: .utf8).hasSuffix("rules: []"))
+        #expect(model.processManager.status == status)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func ruleListLiveMainFileInlineAndSubruleUseOneIsolatedCore() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let env = try NativeRuleTestEnvironment(realCoreBinary: binary)
+        let model = env.model
+        defer {
+            model.cancelOwnedTasks()
+            model.stopConfigDirectoryMonitoring()
+            model.processManager.stopImmediately()
+            env.clean()
+        }
+        let controller = "127.0.0.1:\(try availablePort())"
+        let local = model.workingDirectoryManager.rootDirectoryURL.appendingPathComponent("conditions.yaml")
+        try Data("payload:\n  - 'DOMAIN,first.example' # original\n".utf8).write(to: local)
+        let config = Data("""
+        mixed-port: 0
+        allow-lan: false
+        mode: rule
+        log-level: silent
+        tun: {enable: false}
+        rule-providers:
+          local: {type: file, behavior: classical, path: ./conditions.yaml}
+          embedded:
+            type: inline
+            behavior: domain
+            payload: ['base.example']
+        sub-rules:
+          nested: ['MATCH,DIRECT']
+        rules:
+          - RULE-SET,local,DIRECT
+          - RULE-SET,embedded,DIRECT
+          - SUB-RULE,(NETWORK,tcp),nested
+          - MATCH,DIRECT
+        """.utf8)
+        try config.write(to: env.config)
+        model.refreshNativeRuleDocument()
+        let status = try await model.processManager.startAsync(configPath: env.config.path, controller: controller)
+        model.controller = controller
+        let client = MihomoAPIService(controller: controller, secret: nil)
+        model.apiClient = client
+        try await CoreLifecycleCoordinator.waitForController(client, process: model.processManager, expected: status)
+        model.defaults.set(env.config.path, forKey: model.lastSuccessfulConfigPathKey)
+        model.rememberAppliedProviderConfig(url: env.config, data: config)
+        let before: RulesSummary = try await client.request(.rules)
+        model.ruleItems = before.rules
+        try #require(model.nativeRulesMatchRuntime)
+        model.startConfigDirectoryMonitoringIfNeeded()
+        model.openNativeRuleInsertion()
+        let draft = try #require(model.nativeRuleEditorContext)
+        let saved = try await model.saveNativeRule(document: draft.document, entry: draft.entry, raw: "DST-PORT,443,REJECT",
+                                                    isCustom: false, insertionIndex: 1, session: draft.session, revision: draft.revision)
+        try #require(saved.applied)
+        let changed: RulesSummary = try await client.request(.rules)
+        #expect(changed.rules.count == 5 && changed.rules[1].proxy == "REJECT")
+        let added = try #require(model.displayedRuleItems[1].nativeEntry)
+        try #require(!added.isCustom)
+        let removed = try await model.deleteNativeRule(added, revision: model.nativeRuleDocumentRevision) { _, _ in true }
+        #expect(removed?.applied == true && model.displayedRuleItems.count == 4)
+
+        for (source, value) in [(RuleListSource.provider("local"), "DOMAIN,added.example"),
+                                (.provider("embedded"), "extra.example"), (.subrule("nested"), "DOMAIN,nested.example,REJECT")] {
+            model.openRuleLibrary(source)
+            let context = try #require(model.ruleLibraryContext)
+            let list = try await model.loadRuleList(source, context: context)
+            try #require(list.writable)
+            let result = try await model.saveRuleList(list, change: .insert(at: 0, value: value), session: context.session,
+                                                      revision: model.nativeRuleDocumentRevision)
+            #expect(result?.applied == true && result?.backupURL != nil)
+            let current = try await model.loadRuleList(source, context: context)
+            #expect(current.entries?.first == value)
+            if !source.isSubrule {
+                let providers: ProviderSummary = try await client.request(.ruleProviders)
+                #expect(providers.providers[source.name]?.ruleCount == 2)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(model.processManager.status == status && !model.pendingConfigChangeRestart && !model.isQuickRuleSaving)
+        #expect(try String(contentsOf: local, encoding: .utf8).contains("# original"))
+        #expect(model.appliedProviderConfig?.data == (try Data(contentsOf: env.config)))
+    }
+
     private func availablePort() throws -> UInt16 {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }

@@ -91,9 +91,7 @@ struct ConnectionsTabView: TranslatingView {
         .alert(self.tr("ui.connections.close_all_confirm_title"), isPresented: self.$confirmCloseAll) {
             Button(self.tr("ui.action.cancel"), role: .cancel) {}
             Button(self.tr("ui.action.close_all"), role: .destructive) {
-                self.viewModel.clearPausedSnapshot()
-                self.refreshData()
-                Task { await self.appViewModel.closeAllConnections() }
+                self.disconnect(.all)
             }
         } message: {
             let targetName: String = switch self.appViewModel.remoteMachineStore.activeTarget {
@@ -235,12 +233,16 @@ struct ConnectionsTabView: TranslatingView {
     }
 
     private func closeBatch(_ ids: [String]) {
+        self.disconnect(.selection(ids))
+    }
+
+    @discardableResult
+    private func disconnect(_ request: ConnectionsViewModel.CloseRequest) -> Task<Void, Never> {
         let session = self.connectionsStore.sessionID
-        self.viewModel.removePausedConnections(ids: Set(ids))
-        self.refreshData()
-        Task {
+        return Task {
             guard session == self.connectionsStore.sessionID else { return }
-            await self.appViewModel.closeConnections(ids: ids)
+            await self.viewModel.disconnect(request, using: self.appViewModel)
+            self.refreshData()
         }
     }
 
@@ -315,9 +317,7 @@ struct ConnectionsTabView: TranslatingView {
             current: self.viewModel.hoveredConnectionID, target: row.id, isHovering: $0) }
         .nativeContextMenu {
             Self.makeRowMenu(for: row, appViewModel: self.appViewModel, closeOne: { id in
-                self.viewModel.removePausedConnections(ids: [id])
-                self.refreshData()
-                Task { await self.appViewModel.closeConnection(id: id) }
+                self.disconnect(.one(id))
             }, closeBatch: self.closeBatch)
         }
     }
@@ -386,9 +386,7 @@ struct ConnectionsTabView: TranslatingView {
         self.compactAsyncIconButton(symbol: "xmark", label: self.tr("ui.action.close_connection"),
                                     tint: self.nativeCritical, role: .destructive, size: 22,
                                     fontSize: T.FontSize.caption, isRevealed: hovered) {
-            self.viewModel.removePausedConnections(ids: [id])
-            self.refreshData()
-            await self.appViewModel.closeConnection(id: id)
+            await self.disconnect(.one(id)).value
         }
         .background(
             hovered ? Color(nsColor: .controlBackgroundColor).opacity(0.92) : .clear,

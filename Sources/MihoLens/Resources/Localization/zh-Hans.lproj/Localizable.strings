@@ -151,7 +151,7 @@
 "ui.empty.logs" = "暂无日志";
 
 "ui.placeholder.filter_connection" = "过滤域名、IP...";
-"ui.placeholder.filter_rule" = "搜索目标、类型、策略...";
+"ui.placeholder.filter_rule" = "搜索原文、序号、策略或来源…";
 "ui.placeholder.search_logs" = "搜索日志...";
 "ui.placeholder.port" = "未启用";
 "ui.placeholder.system_proxy_exception" = "主机、域名、CIDR 或 <local>";
@@ -250,16 +250,19 @@
 "app.primary.restart" = "重启内核";
 "app.primary.start" = "启动内核";
 
+"app.settings.error.last_proxy_port" = "系统代理正在使用这些端口。请保留一个混合、HTTP 或 SOCKS 端口，或先关闭系统代理。本次未保存。";
 "app.settings.error.port_range" = "%@ 端口必须在 0~65535";
 "app.settings.saved.ports" = "代理端口已保存";
 "app.settings.saved.ports_auto" = "代理端口已自动保存";
+"app.settings.saved.native_flag" = "%@ 已应用并写入 %@";
+"app.settings.saved.native_subscription" = "%@ 已写入 %@；更新订阅可能覆盖此项";
+"app.settings.error.native_yaml" = "无法在不影响其他配置的情况下修改该字段，请在 YAML 中编辑。";
+"app.settings.error.network_review" = "此订阅会开启 TUN 或改变局域网监听，未覆盖原配置。请另存为新配置，检查后再手动选择。";
+"app.settings.error.native_unconfirmed" = "未能确认内核已应用此设置。";
 "app.settings.saved.single_key" = "%@ 已保存";
 "app.settings.saved.system_proxy_exceptions" = "代理绕过已保存";
 "app.settings.error.invalid_log_level" = "log-level 非法值: %@";
-"app.settings.error.overlay_invalid_log_level" = "设置覆盖失败: log-level 非法值 %@";
-"app.settings.error.overlay_port_range" = "设置覆盖失败: %@ 端口必须在 0~65535";
 "app.settings.error.save_failed" = "%@ 保存失败: %@";
-"app.settings.overlay_success" = "已保留设置并覆盖当前配置";
 "app.launch_at_login.error.unsupported_environment" = "仅可在 .app 包内启用开机自启，请运行打包后的应用";
 "app.launch_at_login.error.requires_approval" = "需要在系统设置 > 通用 > 登录项中允许 MihoLens";
 "app.launch_at_login.error.register_failed" = "开启开机自启失败: %@";
@@ -290,7 +293,10 @@
 "app.tun.error.authorization_cancelled" = "管理员授权已取消。";
 "app.tun.error.authorization_failed" = "授予 TUN 权限失败: %@";
 "app.tun.error.permission_verify_failed" = "TUN 权限写入后校验失败。";
-"app.tun.error.runtime_state_mismatch" = "重启内核后 TUN 状态未生效。";
+"app.tun.error.runtime_state_mismatch" = "内核没有应用请求的 TUN 状态。";
+"app.tun.restart.title" = "需要重启内核才能开启 TUN";
+"app.tun.restart.detail" = "新权限只对重新启动的内核生效。现在重启并开启 TUN？现有连接会短暂中断。取消不会将本次更改写入配置。";
+"log.tun.profile_not_active" = "配置要求开启 TUN，但当前内核尚未启用。请在节点页手动开启并确认所需权限。";
 "app.tun.error.patch_failed" = "应用 TUN 运行时配置失败: %@";
 "app.tun.mips_requires_upgrade" = "mips 协议栈需要 mihomo v%@ 或更高版本内核，请先升级内核。";
 "app.config.remote_import.prompt" = "请输入订阅链接与保存文件名";
@@ -381,7 +387,6 @@
 "log.tun.disabled" = "已关闭";
 "log.tun.toggle_failed" = "切换 TUN 模式失败: %@";
 "log.tun.startup_disabled" = "启动时检测到 TUN 权限不足，已自动关闭 TUN 模式。";
-"log.tun.startup_check_failed" = "启动时校验 TUN 权限失败: %@";
 "log.tun.permission_requesting" = "正在请求管理员权限以启用 TUN 模式...";
 "log.tun.permission_granted" = "TUN 权限授予成功。";
 "log.proxy_export.copied" = "已复制代理导出命令";
@@ -410,6 +415,7 @@
 "log.action_name.switch_proxy" = "切换代理 %@ -> %@";
 "log.action_name.update_rule_provider" = "更新规则提供者 %@";
 "log.action_name.update_proxy_provider" = "更新代理提供者 %@";
+"log.connections.batch_result" = "已断开 %d 条，失败 %d 条";
 "log.action_name.close_all_connections" = "关闭全部连接";
 "log.action_name.close_connection" = "关闭连接 %@";
 "log.action_name.flush_fakeip_cache" = "清理 FakeIP 缓存";
@@ -485,7 +491,64 @@
 "ui.proxy_icon.failed" = "策略组图标加载失败，重新打开面板可重试。";
 
 /* Native rule editor */
+"ui.native_rule.add" = "新增分流规则";
+"ui.native_rule.quick" = "快捷添加域名或 IP…";
+"ui.native_rule.position" = "插入序号";
+"ui.native_rule.position_hint" = "输入 1 至 %d，按原始顺序插入。";
+"ui.native_rule.after_match" = "插在 MATCH 之后可能永远不会匹配。请确认规则顺序。";
+"ui.native_rule.insert_before" = "在此之前新增…";
+"ui.native_rule.duplicate" = "复制为新规则…";
+"ui.native_rule.runtime_source" = "运行态 远端";
+"ui.native_rule.local_source" = "本地配置";
+"ui.native_rule.subscription_source" = "本地订阅配置";
+"ui.rule_list.title" = "管理规则集与子规则";
+"ui.rule_list.provider" = "规则集";
+"ui.rule_list.subrule" = "子规则";
+"ui.rule_list.source" = "选择来源";
+"ui.rule_list.origin.file" = "本地文件";
+"ui.rule_list.origin.inline" = "内联规则集";
+"ui.rule_list.origin.subrule" = "子规则";
+"ui.rule_list.origin.http" = "订阅缓存";
+"ui.rule_list.origin.remote" = "远端机器";
+"ui.rule_list.origin.unsupported" = "其他来源";
+"ui.rule_list.remote_locked" = "远端仅提供集合信息，无法查看或改写内部条目。";
+"ui.rule_list.format_locked" = "当前格式无法安全展开或编辑（例如 MRS）。可在主配置中添加优先规则。";
+"ui.rule_list.no_file" = "没有可安全读取的现有文件或缓存，未发起下载。";
+"ui.rule_list.unsafe_path" = "此路径不在可安全读取的规则目录内，未读取文件。";
+"ui.rule_list.oversize" = "此文件超过 32 MiB，未展开。请在外部编辑器中查看。";
+"ui.rule_list.read_only" = "此来源只读，或文件与其他来源共享。不会写入。";
+"ui.rule_list.http_locked" = "仅查看本地缓存。不能改写订阅或缓存，可新建优先匹配的本地规则。";
+"ui.rule_list.reference_hint" = "这里修改的是集合条件，所有引用此集合的规则都会受影响。策略请在主配置的 RULE-SET 行修改。";
+"ui.rule_list.subrule_hint" = "修改会影响所有引用这个子规则组的 SUB-RULE。";
+"ui.rule_list.count" = "%d 条";
+"ui.rule_list.search" = "在当前来源搜索原文或 #序号";
+"ui.rule_list.no_matches" = "当前来源没有匹配项。";
+"ui.rule_list.empty" = "当前列表为空。";
+"ui.rule_list.more" = "显示更多";
+"ui.rule_list.copy" = "复制原文";
+"ui.rule_list.copy_visible" = "复制可见字段";
+"ui.rule_list.copy_name" = "复制来源名称";
+"ui.rule_list.add" = "新增条目";
+"ui.rule_list.save" = "保存";
+"ui.rule_list.override" = "新建本地覆盖…";
+"ui.rule_list.override_hint" = "来源：%@。只向本地主配置新增规则，不修改来源。默认插到首条，先匹配的规则优先。请核对条件、策略和位置后再保存。";
+"ui.rule_list.delete_confirm" = "删除这条列表内容？";
+"ui.rule_list.delete_details" = "仅删除 %@ 中的第 %d 条。所有引用该列表的规则都会受到影响，修改前会自动备份。";
+"ui.rule_list.example.subrule" = "输入一条完整原生规则，如 DOMAIN,example.org,DIRECT。";
+"ui.rule_list.example.domain" = "只输入域名条件，如 +.example.org，不要附加策略。";
+"ui.rule_list.example.ipcidr" = "输入 CIDR，如 192.0.2.0/24，不要附加策略。";
+"ui.rule_list.example.classical" = "输入原生匹配条件，如 DOMAIN,example.org，不要附加策略。";
 "ui.native_rule.edit" = "编辑规则";
+"ui.native_rule.delete" = "删除规则…";
+"ui.native_rule.delete_row" = "删除规则 #%d";
+"ui.native_rule.delete_confirm" = "删除这条分流规则？";
+"ui.native_rule.delete_details" = "仅删除 %@ 中的第 %d 条规则。其他规则和规则集文件不变，修改前会自动备份。";
+"ui.native_rule.delete_subscription" = "整份订阅更新可能重新加入这条规则。";
+"ui.native_rule.delete_unsafe" = "无法在保持其他内容不变的情况下修改此列表。文件未更改，请检查原文件结构。";
+"ui.native_rule.delete_failed" = "删除分流规则失败";
+"ui.native_rule.delete_stale" = "配置或规则已变化，请刷新分流页后重新选择。";
+"ui.native_rule.deleted" = "已删除这条分流规则，当前内核已更新。";
+"ui.native_rule.deleted_file" = "已从配置文件删除这条规则，尚未应用到内核。";
 "ui.native_rule.raw_mode" = "编辑原始规则";
 "ui.native_rule.raw" = "原生规则文本";
 "ui.native_rule.raw_hint" = "填写单条 mihomo 原生规则；复杂表达式及未知类型由核心校验。";
@@ -837,6 +900,7 @@
 "ui.batch_unlock.error.remote_unsupported" = "批量节点解锁检测依赖本地临时内核，远程托管模式暂不支持。";
 "ui.batch_unlock.error.config_unavailable" = "未找到当前激活的本地配置文件，无法启动探测内核。";
 "ui.batch_unlock.error.binary_unavailable" = "未检测到可用的本地 mihomo 内核可执行文件。";
+"ui.batch_unlock.error.stalled" = "连续 90 秒没有检测结果，已停止本次临时检测。请检查网络后重试。";
 "ui.batch_unlock.error.startup_failed" = "探测内核启动失败：%@";
 
 /* 流量统计 */
@@ -986,3 +1050,6 @@
 "log.config.invalid_yaml" = "配置须为有效的 mihomo YAML 映射。";
 "log.config.stop_before_delete" = "请先停止核心，或添加另一份可接管的配置。";
 "ui.dav.preview" = "新增 %d 个，覆盖 %d 个，未变 %d 个，缺少本机依赖 %d 个。";
+
+"log.latency.group_missing" = "策略组测速返回 404，正在刷新策略组列表。";
+"log.latency.node_missing" = "节点测速返回 404，无法唯一定位节点，正在刷新列表。";

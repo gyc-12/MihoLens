@@ -27,6 +27,20 @@ extension AppViewModel {
         self.appendLog(source: .miholens, level: level, message: message)
     }
 
+    nonisolated static func processLogLevel(_ line: String) -> String {
+        if line.hasPrefix("[mihomo error]") || line.hasPrefix("[mihomo config test] timeout") { return "error" }
+        if line.hasPrefix("[mihomo log] dropped") { return "warning" }
+        // Inspect only the structured prefix. Text in a URL or the message itself is not a level.
+        let prefix = line.prefix(128).split(separator: " ", maxSplits: 2)
+        let tag = prefix.first?.hasPrefix("time=") == true ? prefix.dropFirst().first : prefix.first
+        switch tag {
+        case "level=error", "level=fatal", "level=panic": return "error"
+        case "level=warning", "level=warn": return "warning"
+        case "level=debug": return "debug"
+        default: return "info"
+        }
+    }
+
     func appendMihomoLog(level: String, message: String) {
         self.appendLog(source: .mihomo, level: level, message: message)
     }

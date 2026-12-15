@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -9,22 +10,36 @@ extension AppViewModel {
         let targetURL = workingDirectoryManager.configDirectoryURL
             .appendingPathComponent("MihoLens.yaml", isDirectory: false)
 
-        if fileManager.fileExists(atPath: targetURL.path) {
-            return
-        }
-
-        guard let bundledConfigURL = bundledDefaultConfigURL(fileManager: fileManager) else {
-            return
-        }
-
         do {
+            // Never replace edited profiles, subscriptions, symlinks or an active core's file.
+            let existing = fileManager.fileExists(atPath: targetURL.path)
+            if existing {
+                guard !processManager.isRunning,
+                      (try? targetURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 10760,
+                      loadPersistedRemoteConfigSubscriptions()[targetURL.lastPathComponent] == nil
+                else { return }
+            }
+            guard let bundledConfigURL = bundledDefaultConfigURL(fileManager: fileManager) else { return }
             let data = try Data(contentsOf: bundledConfigURL)
-            try writeConfigData(data, to: targetURL)
+            try ConfigImportService.validateClashConfigData(data)
+            if existing {
+                guard let previous = try? NativeConfigTransaction.original(at: targetURL),
+                      Self.isLegacyBundledTemplate(previous) else { return }
+                try NativeConfigTransaction.installTemplate(data, at: targetURL, replacing: previous)
+            } else {
+                try NativeConfigTransaction.installTemplate(data, at: targetURL, replacing: nil)
+            }
         } catch {
             appendLog(
                 level: "error",
                 message: tr("log.config.import_local.failed", "MihoLens.yaml", error.localizedDescription))
         }
+    }
+
+    static func isLegacyBundledTemplate(_ data: Data) -> Bool {
+        // Byte-for-byte stock 0.1.0 template. Its GeoSite and empty provider require a network on first use.
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            == "2976a39d4c04e2f7642f43d6c5bd3ca1f80b0eec685a2bae2ea56dad87940f7e"
     }
 
     private func bundledDefaultConfigURL(fileManager: FileManager = .default) -> URL? {

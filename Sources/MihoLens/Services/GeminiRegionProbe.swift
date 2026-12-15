@@ -253,38 +253,46 @@ enum GeminiRegionProbe {
         try Task.checkCancellation()
         try process.run()
         return try await withTaskCancellationHandler {
-            try await Task.detached(priority: .utility) {
-                defer { try? output.fileHandleForReading.close() }
-                var bytes = Data()
-                while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-                    guard bytes.count + chunk.count <= byteLimit + 8192 else {
-                        if process.isRunning { process.terminate() }
-                        throw URLError(.cannotParseResponse)
-                    }
-                    bytes.append(chunk)
+            // Pipe reads and Process.waitUntilExit() are blocking calls. Keep them off
+            // Swift's cooperative pool so cancellation and the timeout can still run.
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(with: Result { try Self.readResponse(process: process, output: output) })
                 }
-                process.waitUntilExit()
-                let fields = (0..<4).compactMap { _ -> String? in
-                    guard let separator = bytes.lastIndex(of: 10) else { return nil }
-                    let field = String(decoding: bytes.suffix(from: separator + 1), as: UTF8.self)
-                    bytes.removeSubrange(separator...)
-                    return field
-                }
-                if fields.first == "407" { throw URLError(.userAuthenticationRequired) }
-                switch process.terminationStatus {
-                case 0: break
-                case 5, 7: throw URLError(.cannotConnectToHost)
-                case 28: throw URLError(.timedOut)
-                case 47, 63: throw URLError(.cannotParseResponse)
-                default: throw URLError(.networkConnectionLost)
-                }
-                guard fields.count == 4, let finalURL = URL(string: fields[1]), let status = Int(fields[3]), bytes.count <= byteLimit else {
-                    throw URLError(.cannotParseResponse)
-                }
-                return GeminiPage(url: finalURL, status: status, contentType: fields[2], html: String(decoding: bytes, as: UTF8.self))
-            }.value
+            }
         } onCancel: {
             if process.isRunning { process.terminate() }
         }
+    }
+
+    private static func readResponse(process: Process, output: Pipe) throws -> GeminiPage {
+        defer { try? output.fileHandleForReading.close() }
+        var bytes = Data()
+        while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
+            guard bytes.count + chunk.count <= byteLimit + 8192 else {
+                if process.isRunning { process.terminate() }
+                throw URLError(.cannotParseResponse)
+            }
+            bytes.append(chunk)
+        }
+        process.waitUntilExit()
+        let fields = (0..<4).compactMap { _ -> String? in
+            guard let separator = bytes.lastIndex(of: 10) else { return nil }
+            let field = String(decoding: bytes.suffix(from: separator + 1), as: UTF8.self)
+            bytes.removeSubrange(separator...)
+            return field
+        }
+        if fields.first == "407" { throw URLError(.userAuthenticationRequired) }
+        switch process.terminationStatus {
+        case 0: break
+        case 5, 7: throw URLError(.cannotConnectToHost)
+        case 28: throw URLError(.timedOut)
+        case 47, 63: throw URLError(.cannotParseResponse)
+        default: throw URLError(.networkConnectionLost)
+        }
+        guard fields.count == 4, let finalURL = URL(string: fields[1]), let status = Int(fields[3]), bytes.count <= byteLimit else {
+            throw URLError(.cannotParseResponse)
+        }
+        return GeminiPage(url: finalURL, status: status, contentType: fields[2], html: String(decoding: bytes, as: UTF8.self))
     }
 }

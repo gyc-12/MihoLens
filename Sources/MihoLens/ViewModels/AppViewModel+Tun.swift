@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 enum TunModeError: LocalizedError {
@@ -14,39 +15,8 @@ enum TunModeError: LocalizedError {
 @MainActor
 extension AppViewModel {
     func toggleTunMode(_ enabled: Bool) async {
-        guard !self.isProxyProviderSaving else { return }
-        guard !isTunSyncing else { return }
         guard enabled != isTunEnabled else { return }
-
-        isTunSyncing = true
-        defer { isTunSyncing = false }
-
-        do {
-            if enabled, !self.isRemoteTarget {
-                try await self.ensureTunPermissions(requestIfMissing: true)
-            }
-
-            guard self.isRemoteTarget || self.isRuntimeRunning else { return }
-            try await self.patchTunConfig(enable: enabled)
-
-            let config = try await fetchRuntimeConfigSnapshot()
-            let actualState = config.tunEnabled ?? false
-            isTunEnabled = actualState
-            persistEditableSettingsSnapshot()
-
-            if actualState == enabled {
-                appendLog(
-                    level: "info",
-                    message: tr("log.tun.toggled", enabled ? tr("log.tun.enabled") : tr("log.tun.disabled")))
-            } else {
-                appendLog(
-                    level: "error",
-                    message: tr("log.tun.toggle_failed", tr("app.tun.error.runtime_state_mismatch")))
-            }
-        } catch {
-            appendLog(level: "error", message: tr("log.tun.toggle_failed", self.tunErrorMessage(error)))
-            await self.refreshTunStatusFromRuntimeConfig()
-        }
+        await setTunMode(enabled, stack: nil)
     }
 
     static let mipsStackMinimumCoreVersion = "1.19.31"
@@ -78,49 +48,80 @@ extension AppViewModel {
             return
         }
 
+        await setTunMode(true, stack: stack.lowercased())
+    }
+
+    private func setTunMode(_ enabled: Bool, stack: String?) async {
+        guard isTunToggleEnabled, !isProxyProviderSaving else { return }
         isTunSyncing = true
         defer { isTunSyncing = false }
-
         do {
-            if !self.isRemoteTarget {
-                try await self.ensureTunPermissions(requestIfMissing: true)
-            }
-            guard self.isRemoteTarget || self.isRuntimeRunning else { return }
-
-            try await self.patchTunConfig(enable: true, stack: stack)
-
-            let config = try await fetchRuntimeConfigSnapshot()
-            isTunEnabled = config.tunEnabled ?? false
-            persistEditableSettingsSnapshot()
-
-            if isTunEnabled {
-                if !self.isRemoteTarget {
-                    defaults.set(stack, forKey: tunStackKey)
-                }
-                appendLog(level: "info", message: tr("log.tun.stack_changed", stack))
+            if isRemoteTarget {
+                try await patchTunConfig(enable: enabled, stack: stack)
+                try await verifyTunRuntimeState(expectedEnabled: enabled)
             } else {
-                appendLog(
-                    level: "error",
-                    message: tr("log.tun.toggle_failed", tr("app.tun.error.runtime_state_mismatch")))
+                guard let baseline = appliedProviderConfig,
+                      baseline.status == processManager.status, isSelectedRoutingConfig(baseline.url),
+                      try NativeConfigTransaction.original(at: baseline.url) == baseline.data else {
+                    throw QuickRuleError.contextChanged
+                }
+                if enabled {
+                    let session = controllerSessionID
+                    let granted = try await ensureTunPermissions(requestIfMissing: true)
+                    guard isCurrentControllerSession(session), baseline.status == processManager.status,
+                          isSelectedRoutingConfig(baseline.url),
+                          try NativeConfigTransaction.original(at: baseline.url) == baseline.data else {
+                        throw QuickRuleError.contextChanged
+                    }
+                    guard try await confirmTunRestartIfNeeded(granted: granted, baseline: baseline, confirm: {
+                        runModalAlert(style: .warning, message: tr("app.tun.restart.title"),
+                                      informative: tr("app.tun.restart.detail"),
+                                      buttons: [tr("app.primary.restart"), tr("ui.action.cancel")]) == .alertFirstButtonReturn
+                    }, restart: { await restartCore() }) else { return }
+                }
+                var fields: [String: ConfigPatchValue] = ["enable": .bool(enabled)]
+                if let stack { fields["stack"] = .string(stack) }
+                else if enabled, let preferred = await preferredTunStack() { fields["stack"] = .string(preferred) }
+                isTunSyncing = false
+                guard await saveLocalCoreSettings(["tun": .object(fields)], label: stack == nil ? "tun.enable" : "tun.stack") else {
+                    if let message = settingsErrorMessage { showTunFailure(message) }
+                    return
+                }
             }
+            if let stack { appendLog(level: "info", message: tr("log.tun.stack_changed", stack)) }
+            else { appendLog(level: "info", message: tr("log.tun.toggled", enabled ? tr("log.tun.enabled") : tr("log.tun.disabled"))) }
         } catch {
-            appendLog(level: "error", message: tr("log.tun.toggle_failed", self.tunErrorMessage(error)))
-            await self.refreshTunStatusFromRuntimeConfig()
+            let message = tr("log.tun.toggle_failed", tunErrorMessage(error))
+            appendLog(level: "error", message: message)
+            showTunFailure(message)
+            if isRuntimeRunning { await refreshTunStatusFromRuntimeConfig() }
         }
     }
 
-    func prepareTunOverlayForCoreStartup(_ overlay: EditableSettingsSnapshot) async throws -> EditableSettingsSnapshot {
-        guard overlay.tunEnabled else { return overlay }
-
-        do {
-            try await self.ensureTunPermissions(requestIfMissing: true)
-            return overlay
-        } catch {
-            isTunEnabled = false
-            persistEditableSettingsSnapshot()
-            appendLog(level: "warning", message: tr("log.tun.startup_disabled"))
-            return overlay.withTunEnabled(false)
+    // Granting permissions on disk cannot change an already running process. If the
+    // user declines, remember exactly that process so the next click offers a restart.
+    func confirmTunRestartIfNeeded(granted: Bool, baseline: AppliedProviderConfig,
+                                   confirm: () -> Bool, restart: () async -> Void) async throws -> Bool {
+        if granted { tunProcessAwaitingRestart = baseline.status }
+        guard tunProcessAwaitingRestart == baseline.status else { return true }
+        guard confirm() else { return false }
+        guard !isRemoteTarget, processManager.status == baseline.status, isSelectedRoutingConfig(baseline.url),
+              try NativeConfigTransaction.original(at: baseline.url) == baseline.data else {
+            throw QuickRuleError.contextChanged
         }
+        isTunSyncing = false
+        await restart()
+        isTunSyncing = true
+        guard !isRemoteTarget, processManager.isRunning, processManager.status != baseline.status,
+              appliedProviderConfig?.url == baseline.url, appliedProviderConfig?.data == baseline.data,
+              isSelectedRoutingConfig(baseline.url) else { throw QuickRuleError.contextChanged }
+        tunProcessAwaitingRestart = nil
+        return true
+    }
+
+    private func showTunFailure(_ message: String) {
+        statusItemBanner = StatusItemBanner(symbolName: "exclamationmark.triangle.fill",
+            title: tr("ui.quick.tun_mode"), primaryDetail: message, secondaryDetail: nil)
     }
 
     func validateTunPermissionsOnStartup() async {
@@ -183,13 +184,15 @@ extension AppViewModel {
         return current
     }
 
-    func ensureTunPermissions(requestIfMissing: Bool) async throws {
+    @discardableResult
+    func ensureTunPermissions(requestIfMissing: Bool) async throws -> Bool {
         guard let binaryPath = resolvedMihomoBinaryPath() else {
             throw TunPermissionServiceError.coreBinaryNotFound
         }
 
         do {
             try self.tunPermissionService.validateCurrentPermissions(binaryPath: binaryPath)
+            return false
         } catch TunPermissionServiceError.permissionMissing {
             guard requestIfMissing else {
                 throw TunPermissionServiceError.permissionMissing
@@ -197,28 +200,7 @@ extension AppViewModel {
             appendLog(level: "info", message: tr("log.tun.permission_requesting"))
             try await self.tunPermissionService.grantPermissions(binaryPath: binaryPath)
             appendLog(level: "info", message: tr("log.tun.permission_granted"))
-        }
-    }
-
-    func verifyTunAfterOverlayIfNeeded(overlay: EditableSettingsSnapshot) async {
-        guard overlay.tunEnabled, isRuntimeRunning else { return }
-        guard pendingCoreFeatureRecoveryState == nil else { return }
-
-        do {
-            let config = try await fetchRuntimeConfigSnapshot()
-            if config.tunEnabled == true {
-                isTunEnabled = true
-                persistEditableSettingsSnapshot()
-                return
-            }
-
-            try await self.patchTunConfig(enable: true)
-            try await self.verifyTunRuntimeState(expectedEnabled: true)
-            isTunEnabled = true
-            persistEditableSettingsSnapshot()
-            appendLog(level: "info", message: tr("log.tun.toggled", tr("log.tun.enabled")))
-        } catch {
-            appendLog(level: "error", message: tr("log.tun.toggle_failed", self.tunErrorMessage(error)))
+            return true
         }
     }
 
@@ -250,85 +232,10 @@ extension AppViewModel {
     }
 
     func preferredTunStack() async -> String? {
-        if !self.isRemoteTarget, let saved = defaults.string(forKey: tunStackKey)?.trimmedNonEmpty {
-            return saved
-        }
-        return await self.selectedConfigDeclaresTunStack() ? nil : "mixed"
-    }
-
-    func ensureTunStackOnStartupIfNeeded() async {
-        guard self.isRuntimeRunning else { return }
-
-        do {
-            let config = try await fetchRuntimeConfigSnapshot()
-            guard config.tunEnabled == true, let stack = await self.preferredTunStack() else { return }
-            guard config.tun?.stack?.caseInsensitiveCompare(stack) != .orderedSame else { return }
-
-            let client = try clientOrThrow()
-            try await client.requestNoResponse(.patchConfigs(body: ["tun": .object(["stack": .string(stack)])]))
-            _ = try await fetchRuntimeConfigSnapshot()
-        } catch {
-            appendLog(level: "error", message: tr("log.tun.startup_check_failed", self.tunErrorMessage(error)))
-        }
-    }
-
-    func selectedConfigDeclaresTunStack() async -> Bool {
-        guard
-            let configPath = await resolveSelectedConfigPath(),
-            let raw = try? String(contentsOfFile: configPath, encoding: .utf8)
-        else {
-            return false
-        }
-
-        let lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        guard let tunRange = Self.topLevelBlockRange(for: "tun", lines: lines) else { return false }
-        return self.childLineExists(for: "stack", lines: lines, range: tunRange)
-    }
-
-    private func childLineExists(for key: String, lines: [String], range: Range<Int>) -> Bool {
-        for index in (range.lowerBound + 1)..<range.upperBound {
-            let line = lines[index]
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
-
-            let leadingSpaces = line.prefix { $0 == " " || $0 == "\t" }.count
-            guard leadingSpaces > 0 else { continue }
-
-            let content = String(line.dropFirst(leadingSpaces)).trimmingCharacters(in: .whitespaces)
-            if content == "\(key):" || content.hasPrefix("\(key): ") {
-                return true
-            }
-        }
-        return false
-    }
-
-    static func topLevelBlockRange(for key: String, lines: [String]) -> Range<Int>? {
-        guard let start = lines.firstIndex(where: { isTopLevelKeyLine($0, key: key) }) else {
-            return nil
-        }
-
-        var end = lines.count
-        if start + 1 < lines.count {
-            for index in (start + 1)..<lines.count where self.isTopLevelMappingLine(lines[index]) {
-                end = index
-                break
-            }
-        }
-        return start..<end
-    }
-
-    static func isTopLevelKeyLine(_ line: String, key: String) -> Bool {
-        guard line.prefix(while: { $0 == " " || $0 == "\t" }).isEmpty else { return false }
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return false }
-        return trimmed == "\(key):" || trimmed.hasPrefix("\(key): ")
-    }
-
-    static func isTopLevelMappingLine(_ line: String) -> Bool {
-        guard line.prefix(while: { $0 == " " || $0 == "\t" }).isEmpty else { return false }
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return false }
-        return trimmed.contains(":")
+        guard !isRemoteTarget, let data = appliedProviderConfig?.data else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            NativeCoreSettingsService.tunPreferences(in: data).stack == nil ? "mixed" : nil
+        }.value
     }
 
     func refreshTunStatusFromRuntimeConfig() async {

@@ -171,6 +171,7 @@ extension AppViewModel {
         guard target == self.managedProxyTarget else { return }
         self.managedProxyTarget = nil
         self.isSystemProxyEnabled = false
+        if settingsFailure == .lastProxyPort { clearSettingsFeedback() }
         self.systemProxyActiveDisplay = nil
         self.clearSystemProxyOpenFailureHint()
         if cleared {
@@ -241,19 +242,15 @@ extension AppViewModel {
             socksPort: socksPort)
     }
 
+    /// A local panel can also be managing a different, remote endpoint. Only protect
+    /// the controller that actually backs the current macOS proxy.
+    var requiresSystemProxyListener: Bool {
+        guard isSystemProxyEnabled, let target = managedProxyTarget else { return false }
+        return isRemoteTarget ? !target.isLocal && target.host == controllerHost() : target.isLocal
+    }
+
     static func resolveSystemProxyPorts(mixedPort: Int?, httpPort: Int?, socksPort: Int?) -> SystemProxyPorts {
-        func normalizedPort(_ value: Int?) -> Int? {
-            guard let value, (1...65535).contains(value) else { return nil }
-            return value
-        }
-        if let mixed = normalizedPort(mixedPort) {
-            return SystemProxyPorts(httpPort: mixed, httpsPort: mixed, socksPort: mixed)
-        }
-        let resolvedHTTPPort = normalizedPort(httpPort)
-        return SystemProxyPorts(
-            httpPort: resolvedHTTPPort,
-            httpsPort: resolvedHTTPPort,
-            socksPort: normalizedPort(socksPort))
+        SystemProxyPorts.resolve(mixedPort: mixedPort, httpPort: httpPort, socksPort: socksPort)
     }
 
     func resolveSystemProxyTargetFromRuntimeConfig() async throws -> (host: String, ports: SystemProxyPorts) {

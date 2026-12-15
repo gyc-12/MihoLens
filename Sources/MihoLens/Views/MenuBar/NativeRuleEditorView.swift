@@ -12,9 +12,13 @@ struct NativeRuleEditorView: TranslatingView {
     @State private var error: String?
     @State private var result: NativeRuleSaveResult?
     @State private var providerOptions: [String]
+    @State private var positionText: String
+    private var adding: Bool { context.insertionIndex != nil }
+    private var position: Int? { RulePositionInput.index(positionText, count: context.document.entries.count) }
 
     init(context: NativeRuleEditorContext) {
         self.context = context
+        self._positionText = State(initialValue: String((context.insertionIndex ?? context.entry.index) + 1))
         self._raw = State(initialValue: context.entry.raw)
         self._isCustom = State(initialValue: context.entry.isCustom)
         let syntax = context.entry.syntax
@@ -28,11 +32,21 @@ struct NativeRuleEditorView: TranslatingView {
     }
 
     var body: some View {
-        ModalSheetContainer(title: self.tr("ui.native_rule.edit"),
-                            subtitle: "\(self.context.document.configURL.lastPathComponent) · #\(self.context.entry.index + 1)",
-                            symbol: "pencil", height: MenuBarLayoutTokens.Sheet.tallHeight) {
+        ModalSheetContainer(title: self.tr(adding ? "ui.native_rule.add" : "ui.native_rule.edit"),
+                            subtitle: context.document.configURL.lastPathComponent + (adding ? "" : " · #\(context.entry.index + 1)"),
+                            symbol: adding ? "plus" : "pencil", height: MenuBarLayoutTokens.Sheet.tallHeight) {
             VStack(alignment: .leading, spacing: 12) {
+                if let source = context.overrideSource {
+                    SheetNote(text: self.tr("ui.rule_list.override_hint", source), tint: self.nativeWarning,
+                              symbol: "arrow.up.to.line")
+                }
                 VStack(alignment: .leading, spacing: 12) {
+                    if adding {
+                        RulePositionInput(text: $positionText, count: context.document.entries.count)
+                        if let i = position, context.document.entries.prefix(i).contains(where: { $0.syntax?.type == "MATCH" }) {
+                            SheetNote(text: self.tr("ui.native_rule.after_match"), tint: self.nativeWarning, symbol: "exclamationmark.triangle")
+                        }
+                    }
                     Toggle(self.tr("ui.native_rule.raw_mode"), isOn: self.$rawMode)
                     if self.rawMode || self.syntax == nil {
                         self.field(self.tr("ui.native_rule.raw")) {
@@ -117,7 +131,8 @@ struct NativeRuleEditorView: TranslatingView {
                         .appBorderedButtonStyle().disabled(self.appViewModel.isQuickRuleSaving)
                     Button(self.tr(self.appViewModel.nativeRulesMatchRuntime ? "ui.quick_rule.save" : "ui.native_rule.save_file")) { self.save() }
                         .keyboardShortcut(.defaultAction).appBorderedButtonStyle(prominent: true)
-                        .disabled(self.raw.trimmed.isEmpty || !self.appViewModel.canEditQuickRules)
+                        .disabled(self.raw.trimmed.isEmpty || !self.appViewModel.canEditQuickRules || (adding && position == nil)
+                                  || (syntax.map { $0.type != "MATCH" && $0.payload.trimmed.isEmpty } ?? false))
                 }
             }
         }
@@ -130,7 +145,10 @@ struct NativeRuleEditorView: TranslatingView {
     private func update(type: String? = nil, payload: String? = nil, options: [String]? = nil) {
         guard let syntax else { return }
         let nextType = type ?? syntax.type
-        let nextPayload = payload ?? (syntax.type == "MATCH" ? "example.com" : syntax.payload)
+        var nextPayload = payload ?? (syntax.type == "MATCH" ? "" : syntax.payload)
+        if nextType == "RULE-SET", type != nil, !context.document.providerNames.contains(nextPayload) {
+            nextPayload = context.document.providerNames.first ?? ""
+        }
         var target = syntax.target
         if nextType == "SUB-RULE", !self.context.document.subRuleNames.contains(target) {
             target = self.context.document.subRuleNames.first ?? "sub-rule"
@@ -162,9 +180,35 @@ struct NativeRuleEditorView: TranslatingView {
         self.error = nil
         Task {
             do {
+                guard !adding || position != nil else { return }
                 self.result = try await self.appViewModel.saveNativeRule(
-                    document: self.context.document, entry: self.context.entry, raw: self.raw, isCustom: self.isCustom)
+                    document: self.context.document, entry: self.context.entry, raw: self.raw, isCustom: self.isCustom,
+                    insertionIndex: adding ? position : nil, session: context.session, revision: context.revision)
             } catch { self.error = self.appViewModel.quickRuleErrorText(error) }
+        }
+    }
+}
+
+struct RulePositionInput: TranslatingView {
+    @EnvironmentObject var appViewModel: AppViewModel
+    @Binding var text: String
+    let count: Int
+
+    static func index(_ text: String, count: Int) -> Int? {
+        guard let position = Int(text.trimmed), (1...(count + 1)).contains(position) else { return nil }
+        return position - 1
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(tr("ui.native_rule.position"))
+            TextField("1", text: $text).textFieldStyle(.roundedBorder).frame(width: 63)
+                .accessibilityLabel(tr("ui.native_rule.position"))
+            Stepper("", value: Binding(get: { (Self.index(text, count: count) ?? 0) + 1 },
+                                       set: { text = String($0) }), in: 1...(count + 1)).labelsHidden()
+            Text(tr("ui.native_rule.position_hint", count + 1))
+                .font(.caption).foregroundStyle(Self.index(text, count: count) == nil ? Color.red : Color.secondary)
+            Spacer(minLength: 0)
         }
     }
 }

@@ -19,6 +19,13 @@ struct RulesTabView: TranslatingView {
         !self.appViewModel.isRemoteTarget && self.appViewModel.ruleNavigationIDs.contains { $0.hasPrefix("runtime:") }
     }
 
+    // All native rows have the same actions; remote and runtime rows stay read-only.
+    private var showsDeleteColumn: Bool {
+        !self.appViewModel.isRemoteTarget && !self.runtimeNavigation && self.viewModel.output.hasEditableRows
+    }
+    private var targetWidth: CGFloat { self.showsDeleteColumn ? 120 : 132 }
+    private var policyWidth: CGFloat { self.showsDeleteColumn ? 78 : 90 }
+
     private var sourceItems: [RuleItem] {
         let ids = self.appViewModel.ruleNavigationIDs
         if !ids.isEmpty, self.proxyStore.ruleItems.contains(where: { ids.contains($0.id) }) {
@@ -84,15 +91,28 @@ struct RulesTabView: TranslatingView {
         self.tabControlCard {
             HStack(spacing: T.space4) {
                 self.rulesStatChip(title: self.tr("ui.rule.stats.rules"), value: "\(sourceCount)")
-                self.rulesStatChip(title: self.tr("ui.rule.stats.sets"),
-                                   value: "\(self.appViewModel.isRemoteTarget || self.runtimeNavigation ? self.proxyStore.providerRuleCount : self.appViewModel.nativeRuleDocument?.providerNames.count ?? 0)")
+                Button { self.appViewModel.openRuleLibrary() } label: {
+                    HStack(spacing: 0) {
+                        self.rulesStatChip(title: self.tr("ui.rule.stats.sets"), value: "\(self.appViewModel.ruleListSources.count)")
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(self.nativeInfo)
+                    }
+                }
+                .buttonStyle(.plain).disabled(self.appViewModel.ruleListSources.isEmpty)
+                .accessibilityLabel(self.tr("ui.rule_list.title")).help(self.tr("ui.rule_list.title"))
                 Spacer(minLength: 0)
                 self.compactTopIcon("app.badge", label: self.tr("ui.app_rule.title")) {
                     await self.appViewModel.openApplicationRuleEditor()
                 }.disabled(!self.appViewModel.canEditApplicationRules)
-                self.compactTopIcon("plus", label: self.tr("ui.quick_rule.add")) {
-                    self.appViewModel.openQuickRuleEditor()
-                }.disabled(!self.appViewModel.canEditQuickRules)
+                Menu {
+                    Button(self.tr("ui.native_rule.add")) { self.appViewModel.openNativeRuleInsertion() }
+                        .disabled(self.appViewModel.nativeRuleDocument == nil)
+                    Button(self.tr("ui.native_rule.quick")) { self.appViewModel.openQuickRuleEditor() }
+                } label: {
+                    Image(systemName: "plus").frame(width: T.compactRowHeight, height: T.compactRowHeight)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel(self.tr("ui.quick_rule.add")).help(self.tr("ui.quick_rule.add"))
+                .disabled(!self.appViewModel.canEditQuickRules || self.runtimeNavigation)
                 self.rulesGroupToggle
                 self.compactTopIcon("arrow.down", label: self.tr("ui.diagnostics.sort_hits"),
                                     toneOverride: self.viewModel.sortByHits ? nativeInfo : nil) {
@@ -134,14 +154,15 @@ struct RulesTabView: TranslatingView {
             HStack(spacing: 0) {
                 Color.clear.frame(width: 22)
                 Text(self.tr("ui.rules.column.target_type"))
-                    .frame(width: showsPolicyColumn ? 132 : 132 + 90 + T.space6, alignment: .leading)
+                    .frame(width: showsPolicyColumn ? self.targetWidth : self.targetWidth + self.policyWidth + T.space6, alignment: .leading)
                     .padding(.trailing, T.space6)
                 if showsPolicyColumn {
-                    Text(self.tr("ui.rules.column.policy")).frame(width: 90, alignment: .leading)
+                    Text(self.tr("ui.rules.column.policy")).frame(width: self.policyWidth, alignment: .leading)
                 }
                 Text(self.tr("ui.diagnostics.hits_column")).frame(maxWidth: .infinity, alignment: .trailing)
                 if showsEditColumn {
                     Color.clear.frame(width: T.compactRowHeight + T.space2)
+                    if self.showsDeleteColumn { Color.clear.frame(width: T.compactRowHeight) }
                 }
             }
             .font(.app(size: T.FontSize.caption, weight: .medium)).foregroundStyle(.secondary)
@@ -158,7 +179,15 @@ struct RulesTabView: TranslatingView {
         if self.appViewModel.isRemoteTarget { self.viewModel.customOnly = false }
         self.viewModel.updateVisibleRules(
             items: self.sourceItems.filter { self.appViewModel.ruleNavigationIDs.isEmpty || self.appViewModel.ruleNavigationIDs.contains($0.id) },
-            providers: self.proxyStore.ruleProviders)
+            providers: self.proxyStore.ruleProviders, source: self.searchSource,
+            customLabel: self.tr("ui.native_rule.custom_short"))
+    }
+
+    private var searchSource: String {
+        if appViewModel.isRemoteTarget || runtimeNavigation { return tr("ui.native_rule.runtime_source") }
+        let name = appViewModel.selectedConfigName
+        let type = appViewModel.remoteConfigSubscriptions[name] == nil ? "ui.native_rule.local_source" : "ui.native_rule.subscription_source"
+        return name + " " + tr(type)
     }
 
     private func resetNavigationFilters() {
@@ -382,6 +411,7 @@ struct RulesTabView: TranslatingView {
         showsPolicy: Bool = true) -> some View
     {
         let displaysPolicy = showsPolicy || rule.nativeEntry != nil
+        let revision = self.appViewModel.nativeRuleDocumentRevision
         let typeText = (rule.type.trimmedNonEmpty ?? self.tr("ui.common.na")).uppercased()
         let targetText = rule.payload.trimmedNonEmpty ?? self.tr("ui.common.na")
         let policyText = rule.proxy.trimmedNonEmpty ?? self.tr("ui.common.na")
@@ -413,16 +443,16 @@ struct RulesTabView: TranslatingView {
                         SemanticTag(text: typeText, tint: iconSpec.color)
                     }
                 }
-                .frame(width: displaysPolicy ? 132 : 132 + 90 + T.space6, alignment: .leading)
+                .frame(width: displaysPolicy ? self.targetWidth : self.targetWidth + self.policyWidth + T.space6, alignment: .leading)
                 .padding(.trailing, T.space6)
 
                 if displaysPolicy {
                     if let entry = rule.nativeEntry, entry.syntax != nil {
                         NativeRulePolicyButton(entry: entry).environmentObject(self.appViewModel)
-                            .frame(width: 90, alignment: .leading)
+                            .frame(width: self.policyWidth, alignment: .leading)
                     } else {
                         Text(policyText).font(.app(size: T.FontSize.caption, weight: .medium))
-                            .foregroundStyle(badge.color).lineLimit(1).frame(width: 90, alignment: .leading)
+                            .foregroundStyle(badge.color).lineLimit(1).frame(width: self.policyWidth, alignment: .leading)
                     }
                 }
 
@@ -446,21 +476,32 @@ struct RulesTabView: TranslatingView {
                         size: T.compactRowHeight,
                         fontSize: T.FontSize.callout)
                     {
-                        self.appViewModel.openNativeRuleEditor(entry)
+                        self.appViewModel.openNativeRuleEditor(entry, revision: revision)
                     }
                     .padding(.leading, T.space2)
                     .disabled(!self.appViewModel.canEditQuickRules)
+                    if self.showsDeleteColumn {
+                        self.compactIconButton(
+                            symbol: "trash", label: self.tr("ui.native_rule.delete"),
+                            tint: self.nativeCritical, role: .destructive,
+                            size: T.compactRowHeight, fontSize: T.FontSize.callout)
+                        {
+                            self.appViewModel.requestNativeRuleDeletion(entry, revision: revision)
+                        }
+                        .accessibilityLabel(self.tr("ui.native_rule.delete_row", entry.index + 1))
+                        .disabled(!self.appViewModel.canEditQuickRules)
+                    }
                 }
             }
             .padding(.horizontal, T.space4)
             .frame(height: T.rowHeight)
             .background(nativeHoverRowBackground(hovered))
             .help(rule.nativeEntry?.raw ?? "\(typeText),\(targetText),\(policyText)")
-            .nativeContextMenu { self.ruleRowMenuItems(rule) }
+            .nativeContextMenu { self.ruleRowMenuItems(rule, revision: revision) }
         }
     }
 
-    private func ruleRowMenuItems(_ rule: RuleItem) -> [CompactMenuItem] {
+    private func ruleRowMenuItems(_ rule: RuleItem, revision: UInt64) -> [CompactMenuItem] {
         let model = self.appViewModel
         var items: [CompactMenuItem] = []
         if let statistics = rule.statistics {
@@ -468,9 +509,36 @@ struct RulesTabView: TranslatingView {
             let lastHit = statistics.hitAt.map(ValueFormatter.dateTime) ?? "—"
             items.append(.info(model.tr("ui.diagnostics.last_hit", lastHit)))
         }
-        if let entry = rule.nativeEntry {
-            items.append(.action(model.tr("ui.native_rule.edit"), isDisabled: !model.canEditQuickRules) {
-                model.openNativeRuleEditor(entry)
+        let text = rule.nativeEntry?.raw ?? [rule.type, rule.payload, rule.proxy].compactMap { $0?.trimmedNonEmpty }.joined(separator: ",")
+        if !text.isEmpty {
+            items.append(.action(model.tr(rule.nativeEntry == nil ? "ui.rule_list.copy_visible" : "ui.rule_list.copy"),
+                                 symbol: "doc.on.doc") { model.copyTextToPasteboard(text) })
+        }
+        let type = NativeRuleSyntax.normalizedType(rule.type ?? "")
+        var source: RuleListSource?
+        if type == NativeRuleSyntax.normalizedType("RULE-SET"), let name = rule.payload?.trimmedNonEmpty {
+            source = model.isRemoteTarget ? .remote(name) : .provider(name)
+        } else if rule.nativeEntry?.syntax?.targetsSubRule == true, let name = rule.proxy?.trimmedNonEmpty {
+            source = .subrule(name)
+        }
+        if let source, model.ruleListSources.contains(source), !self.runtimeNavigation {
+            items.append(.action(model.tr("ui.rule_list.title"), symbol: "list.bullet.rectangle") {
+                model.openRuleLibrary(source)
+            })
+        }
+        if let entry = rule.nativeEntry, !model.isRemoteTarget, !self.runtimeNavigation {
+            items.append(.action(model.tr("ui.native_rule.edit"), isDisabled: !model.canEditQuickRules, symbol: "pencil") {
+                model.openNativeRuleEditor(entry, revision: revision)
+            })
+            items.append(.action(model.tr("ui.native_rule.insert_before"), isDisabled: !model.canEditQuickRules, symbol: "plus") {
+                model.openNativeRuleInsertion(before: entry, revision: revision)
+            })
+            items.append(.action(model.tr("ui.native_rule.duplicate"), isDisabled: !model.canEditQuickRules, symbol: "plus.square.on.square") {
+                model.openNativeRuleInsertion(before: entry, copy: true, revision: revision)
+            })
+            items.append(.action(model.tr("ui.native_rule.delete"), role: .destructive,
+                                 isDisabled: !model.canEditQuickRules, symbol: "trash") {
+                model.requestNativeRuleDeletion(entry, revision: revision)
             })
         }
         items.append(.separator)

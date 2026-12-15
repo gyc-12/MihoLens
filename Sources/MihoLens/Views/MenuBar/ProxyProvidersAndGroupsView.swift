@@ -657,6 +657,8 @@ struct FoldableNodesList<Row: View>: View {
     @State private var filter = ProxyNodeFilter()
     @State private var frozenOrder: [String]?
     @State private var expanded = false
+    @State private var didPositionSelection = false
+    @State private var unfilteredPosition = PanelScrollOffset()
 
     var body: some View {
         let result = self.filter.evaluate(self.frozenOrder ?? self.nodes, folded: self.folded, timedOut: self.timedOut,
@@ -686,13 +688,28 @@ struct FoldableNodesList<Row: View>: View {
 
             if self.embedsScrollView {
                 ScrollViewReader { proxy in
-                    ScrollView(.vertical) { self.rows(result.sections) }
-                        .scrollIndicators(.hidden)
-                        .onAppear {
-                            if let selectedNode, result.sections.visible.contains(selectedNode) {
-                                DispatchQueue.main.async { proxy.scrollTo(selectedNode, anchor: .center) }
+                    ScrollView(.vertical) {
+                        self.rows(result.sections)
+                            .background {
+                                if self.filter == ProxyNodeFilter() {
+                                    PanelScrollCheckpoint(position: self.unfilteredPosition)
+                                }
+                            }
+                    }
+                    // Only the scrolling results change identity. Keep typing focus, frozen order,
+                    // and the initial selection intact across filter changes and latency refreshes.
+                    .id(self.filter)
+                    .scrollIndicators(.hidden)
+                    .onAppear {
+                        guard !self.didPositionSelection else { return }
+                        self.didPositionSelection = true
+                        if let selectedNode, result.sections.visible.contains(selectedNode) {
+                            DispatchQueue.main.async {
+                                guard self.filter == ProxyNodeFilter() else { return }
+                                proxy.scrollTo(selectedNode, anchor: .center)
                             }
                         }
+                    }
                 }
             } else {
                 self.rows(result.sections)
@@ -890,6 +907,50 @@ struct ProxyGroupPopoverNodeItem: View {
     }
 }
 
+/// Keep the primary list in one structural position: moving it between conditional
+/// branches recreates its scroll view, search state and initial selection scroll.
+struct ProxyCascadeColumns<Primary: View, Secondary: View>: View {
+    let layout: AttachedCascadeLayout
+    @ViewBuilder let primary: () -> Primary
+    @ViewBuilder let secondary: (Bool) -> Secondary
+
+    private var primaryWidth: CGFloat {
+        if case let .split(_, width, _) = layout { return width }
+        return layout.totalWidth
+    }
+
+    private var drilling: Bool {
+        if case .drillDown = layout { return true }
+        return false
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            if case .split(.left, _, _) = layout {
+                secondary(false).frame(maxWidth: .infinity, alignment: .leading)
+                divider
+            }
+            ZStack(alignment: .topLeading) {
+                primary()
+                    .opacity(drilling ? 0 : 1)
+                    .allowsHitTesting(!drilling)
+                    .accessibilityHidden(drilling)
+                    .disabled(drilling)
+                if drilling { secondary(true) }
+            }
+            .frame(width: max(1, primaryWidth - T.space8 * 2), alignment: .leading)
+            if case .split(.right, _, _) = layout {
+                divider
+                secondary(false).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var divider: some View {
+        Divider().padding(.horizontal, T.space4).padding(.vertical, T.space2)
+    }
+}
+
 private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
     @ObservedObject var appViewModel: AppViewModel
     @ObservedObject var proxyStore: ProxyStore
@@ -910,7 +971,7 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
         sideAvailableWidth: AttachedCascadeLayout.defaultPrimaryWidth + AttachedCascadeLayout.dividerWidth + AttachedCascadeLayout.defaultSecondaryWidth,
         resolvedWidth: AttachedCascadeLayout.defaultPrimaryWidth)
     @State private var isHoveringSecondaryColumn = false
-    @State private var hoverIntentTask: Task<Void, Never>?
+    @State private var hoverIntent = SubgroupHoverIntent()
 
     private var activeSubgroup: ProxyGroup? {
         guard let expandedSubgroupName else { return nil }
@@ -966,41 +1027,12 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
             }
     }
 
-    @ViewBuilder
     private func popoverContent(layout: AttachedCascadeLayout, dismiss: @escaping () -> Void) -> some View {
-        switch layout {
-        case .single:
+        ProxyCascadeColumns(layout: layout) {
             self.primaryColumn(dismiss: dismiss, expandDirection: self.placement.attachmentSide)
-        case let .split(side, primaryWidth, _):
-            let primaryInnerWidth = max(1, primaryWidth - (T.space8 * 2))
+        } secondary: { showsBackButton in
             if let subGroup = self.activeSubgroup {
-                HStack(alignment: .top, spacing: 0) {
-                    if side == .left {
-                        self.secondaryColumn(subGroup: subGroup, showsBackButton: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Divider()
-                            .padding(.horizontal, T.space4)
-                            .padding(.vertical, T.space2)
-                        self.primaryColumn(dismiss: dismiss, expandDirection: side)
-                            .frame(width: primaryInnerWidth, alignment: .leading)
-                    } else {
-                        self.primaryColumn(dismiss: dismiss, expandDirection: side)
-                            .frame(width: primaryInnerWidth, alignment: .leading)
-                        Divider()
-                            .padding(.horizontal, T.space4)
-                            .padding(.vertical, T.space2)
-                        self.secondaryColumn(subGroup: subGroup, showsBackButton: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            } else {
-                self.primaryColumn(dismiss: dismiss, expandDirection: side)
-            }
-        case .drillDown:
-            if let subGroup = self.activeSubgroup {
-                self.secondaryColumn(subGroup: subGroup, showsBackButton: true)
-            } else {
-                self.primaryColumn(dismiss: dismiss, expandDirection: self.placement.attachmentSide)
+                self.secondaryColumn(subGroup: subGroup, showsBackButton: showsBackButton)
             }
         }
     }
@@ -1074,8 +1106,7 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
                     expandSubgroupLabel: nestedSelector.map { self.tr("ui.nodes.expand_subgroup", $0.name) },
                     onToggleSubgroup: nestedSelector.map { target in
                         {
-                            self.hoverIntentTask?.cancel()
-                            self.hoverIntentTask = nil
+                            self.hoverIntent.cancel()
                             if self.expandedSubgroupName == target.name {
                                 self.expandedSubgroupName = nil
                             } else {
@@ -1168,8 +1199,7 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
             .onHover { hovering in
                 self.isHoveringSecondaryColumn = hovering
                 if hovering {
-                    self.hoverIntentTask?.cancel()
-                    self.hoverIntentTask = nil
+                    self.hoverIntent.cancel()
                 }
             }
     }
@@ -1216,27 +1246,15 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
     }
 
     private func handlePrimaryRowHover(node: String, isNestedSelector: Bool, hovering: Bool) {
-        guard hovering else { return }
-        self.hoverIntentTask?.cancel()
-        if isNestedSelector {
-            guard self.expandedSubgroupName != node else { return }
-            self.hoverIntentTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 180_000_000)
-                guard !Task.isCancelled else { return }
-                self.expandedSubgroupName = node
-            }
-        } else if self.expandedSubgroupName != nil {
-            self.hoverIntentTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 220_000_000)
-                guard !Task.isCancelled, !self.isHoveringSecondaryColumn else { return }
-                self.expandedSubgroupName = nil
-            }
+        self.hoverIntent.update(node: node, nested: isNestedSelector, hovering: hovering,
+                                expanded: self.expandedSubgroupName) { next in
+            guard next != nil || !self.isHoveringSecondaryColumn else { return }
+            self.expandedSubgroupName = next
         }
     }
 
     private func resetSubgroupState() {
-        self.hoverIntentTask?.cancel()
-        self.hoverIntentTask = nil
+        self.hoverIntent.cancel()
         self.isHoveringSecondaryColumn = false
         self.expandedSubgroupName = nil
     }

@@ -6,6 +6,9 @@ extension AppViewModel {
         switch error {
         case QuickRuleError.contextChanged: tr("log.config.context_changed")
         case QuickRuleError.invalidConfig: tr("log.config.invalid_yaml")
+        case NativeCoreSettingsService.Failure.lastProxyPort: tr("app.settings.error.last_proxy_port")
+        case NativeCoreSettingsService.Failure.networkReview: tr("app.settings.error.network_review")
+        case NativeCoreSettingsService.Failure.unsupportedYAML: tr("app.settings.error.native_yaml")
         default: quickRuleErrorText(error)
         }
     }
@@ -13,7 +16,7 @@ extension AppViewModel {
     enum ReplacementResult: Equatable { case unchanged, saved, applied }
 
     /// The download deliberately runs outside the writer lock. A completed edit invalidates its baseline.
-    func replaceNativeConfig(at url: URL, load: () async throws -> Data) async throws -> ReplacementResult {
+    func replaceNativeConfig(at url: URL, fromSubscription: Bool = false, load: () async throws -> Data) async throws -> ReplacementResult {
         let name = url.lastPathComponent
         let directory = configService.configDirectory
         let selected = configService.selectedConfig
@@ -28,7 +31,12 @@ extension AppViewModel {
                   processManager.status == process else { throw QuickRuleError.contextChanged }
         }
         let data = try await load()
-        try await Task.detached(priority: .utility) { try ConfigImportService.validateClashConfigData(data) }.value
+        try await Task.detached(priority: .utility) {
+            try ConfigImportService.validateClashConfigData(data)
+            if fromSubscription, let original, original != data {
+                try NativeCoreSettingsService.validateSubscriptionChange(from: original, to: data)
+            }
+        }.value
         try verifyTarget()
         guard try NativeConfigTransaction.original(at: url) == original else { throw QuickRuleError.contextChanged }
         guard data != original else { return .unchanged }
@@ -51,8 +59,12 @@ extension AppViewModel {
             if let client {
                 let runtime: [String: JSONValue] = try await client.request(.getConfigs)
                 let old = self.appliedProviderConfig?.data ?? previous
+                let requireListener = self.requiresSystemProxyListener
                 (nextPayload, oldPayload) = try await Task.detached(priority: .utility) {
-                    try (service.reloadPayload(data, runtime: runtime), service.reloadPayload(old, runtime: runtime))
+                    try (service.reloadPayload(data, runtime: runtime,
+                                               settingsFromFile: NativeCoreSettingsService.profileLoadKeys,
+                                               requireProxyListener: requireListener),
+                         service.reloadPayload(old, runtime: runtime))
                 }.value
                 try verifyTarget()
             }
@@ -73,8 +85,33 @@ extension AppViewModel {
         if active { rememberAppliedProviderConfig(url: url, data: data) }
         reloadConfigFileList()
         if let backup { appendLog(level: "info", message: tr("log.config.backup_created", backup.path)) }
-        if active { await refreshProvidersAndRules() }
+        if active {
+            await refreshAppliedProfileSettings(data)
+            await refreshProvidersAndRules()
+        }
         return active ? .applied : .saved
+    }
+
+    func refreshAppliedProfileSettings(_ data: Data) async {
+        let session = controllerSessionID
+        let previousPorts = currentSystemProxyPortsFromState()
+        do {
+            let config = try await fetchRuntimeConfigSnapshot()
+            guard isCurrentControllerSession(session), !isRemoteTarget else { return }
+            let requested = await Task.detached(priority: .utility) {
+                NativeCoreSettingsService.tunPreferences(in: data).enabled
+            }.value
+            guard isCurrentControllerSession(session), !isRemoteTarget else { return }
+            if requested && config.tunEnabled != true {
+                appendLog(level: "warning", message: tr("log.tun.profile_not_active"))
+            }
+            if systemProxyPorts(from: config) != previousPorts {
+                await syncSystemProxyPortIfNeeded(shouldSync: true, previousPorts: previousPorts)
+            }
+        } catch {
+            guard isCurrentControllerSession(session) else { return }
+            appendLog(level: "warning", message: tr("app.settings.error.native_unconfirmed"))
+        }
     }
 
     var activeConfigURL: URL? {

@@ -12,6 +12,20 @@ extension AppViewModel {
         if !isModeSwitchEnabled || modeSwitchInFlight || target == currentMode {
             return
         }
+        if !isRemoteTarget {
+            let session = connectionsStore.sessionID
+            guard await saveLocalCoreSettings(["mode": .string(target.rawValue)], label: "mode") else {
+                if let message = settingsErrorMessage {
+                    statusItemBanner = StatusItemBanner(symbolName: "exclamationmark.triangle.fill",
+                        title: tr("log.action_name.switch_mode", target.rawValue), primaryDetail: message, secondaryDetail: nil)
+                }
+                return
+            }
+            if autoCloseConnectionsOnSwitch, connectionsStore.sessionID == session {
+                try? await clientOrThrow().requestNoResponse(.closeAllConnections)
+            }
+            return
+        }
         let controllerSession = self.controllerSessionID
         modeSwitchInFlight = true
         defer {
@@ -68,11 +82,6 @@ extension AppViewModel {
                 self.isSystemProxyEnabled = false
                 self.forgetSystemProxyRecovery()
                 systemProxyActiveDisplay = nil
-            }
-
-            if self.isRemoteTarget || self.processManager.isRunning {
-                try await self.clientOrThrow()
-                    .requestNoResponse(.patchConfigs(body: ["mode": .string(currentMode.rawValue)]))
             }
 
             guard self.isSystemProxyEnabled == enabled else { return }
@@ -204,6 +213,11 @@ extension AppViewModel {
             let response: GroupDelayMeasurement
             do {
                 response = try await self.clientOrThrow().request(.groupDelay(name: group.name, url: testURL, timeout: timeout))
+            } catch APIError.statusCode(404, _) {
+                guard generation == self.proxyProviderPresentationGeneration else { return }
+                self.appendLog(level: "warning", message: self.tr("log.latency.group_missing"))
+                measured = true
+                return
             } catch APIError.statusCode(let status, _) where status == 504 || status == 503 {
                 measured = true
                 return
@@ -256,7 +270,26 @@ extension AppViewModel {
         await runRefresh {
             let response: DelayMeasurement
             do {
-                response = try await self.clientOrThrow().request(.proxyDelay(name: node, url: testURL, timeout: timeout))
+                let client = try self.clientOrThrow()
+                do {
+                    response = try await client.request(.proxyDelay(name: node, url: testURL, timeout: timeout))
+                } catch APIError.statusCode(404, _) {
+                    guard generation == self.proxyProviderPresentationGeneration else { return }
+                    // A provider node need not exist in the controller's top-level proxy map.
+                    let owners = self.proxyProvidersDetail.filter { $0.value.proxies?.contains { $0.name == node } == true }
+                    guard owners.count == 1, let owner = owners.first?.key else {
+                        self.appendLog(level: "warning", message: self.tr("log.latency.node_missing"))
+                        needsCoreHistory = true
+                        return
+                    }
+                    response = try await client.request(.proxyProviderProxyHealthcheck(
+                        provider: owner, proxy: node, url: testURL, timeout: timeout))
+                }
+            } catch APIError.statusCode(404, _) {
+                guard generation == self.proxyProviderPresentationGeneration else { return }
+                self.appendLog(level: "warning", message: self.tr("log.latency.node_missing"))
+                needsCoreHistory = true
+                return
             } catch APIError.statusCode(let status, _) where status == 504 || status == 503 {
                 needsCoreHistory = true
                 return
@@ -554,7 +587,8 @@ extension AppViewModel {
 }
 
 extension AppViewModel {
-    func closeAllConnections() async {
+    @discardableResult
+    func closeAllConnections() async -> Bool {
         await self.runConnectionMutation(
             actionName: tr("log.action_name.close_all_connections"),
             operation: {
@@ -562,7 +596,8 @@ extension AppViewModel {
             })
     }
 
-    func closeConnection(id: String) async {
+    @discardableResult
+    func closeConnection(id: String) async -> Bool {
         await self.runConnectionMutation(
             actionName: tr("log.action_name.close_connection", id),
             operation: {
@@ -570,24 +605,53 @@ extension AppViewModel {
             })
     }
 
-    func closeConnections(ids: [String]) async {
-        guard !ids.isEmpty else { return }
+    /// A manual selection may only partially succeed. Never report it as a successful "close all".
+    @discardableResult
+    func closeConnections(ids: [String]) async -> Set<String> {
+        guard !ids.isEmpty, !Task.isCancelled else { return [] }
         let session = self.connectionsStore.sessionID
-        await self.runConnectionMutation(
-            actionName: tr("log.action_name.close_all_connections"),
-            operation: {
-                let client = try self.clientOrThrow()
-                await self.closeConnections(ids, client: client, session: session)
-            })
+        let controller = self.controllerSessionID
+        var unique = Set<String>()
+        let targets = ids.filter { unique.insert($0).inserted }
+        self.ensureAPIClient()
+        let closed: Set<String>
+        if let client = self.apiClient {
+            closed = await self.closeConnections(targets, client: client, session: session)
+        } else {
+            closed = []
+        }
+        guard self.isCurrentControllerSession(controller), self.connectionsStore.sessionID == session else { return [] }
+        let failed = targets.count - closed.count
+        let summary = tr("log.connections.batch_result", closed.count, failed)
+        self.appendLog(level: failed == 0 ? "info" : "error", message: summary)
+        self.statusItemBanner = StatusItemBanner(
+            symbolName: failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+            title: tr("ui.action.close_connection"), primaryDetail: summary, secondaryDetail: nil)
+        await self.refreshConnections()
+        return closed
     }
 
-    private func closeConnections(_ ids: [String], client: MihomoAPIService, session: UUID) async {
-        await withTaskGroup(of: Void.self) { requests in
+    /// Automatic cleanup after a node switch remains best-effort; only manual actions show feedback.
+    @discardableResult
+    private func closeConnections(_ ids: [String], client: MihomoAPIService, session: UUID) async -> Set<String> {
+        await withTaskGroup(of: String?.self) { requests in
+            var closed = Set<String>()
             for (index, id) in ids.enumerated() {
-                if index >= 6 { await requests.next() }
+                if index >= 6, let result = await requests.next(), let result { closed.insert(result) }
                 guard !Task.isCancelled, self.connectionsStore.sessionID == session else { break }
-                requests.addTask { try? await client.requestNoResponse(.closeConnection(id: id)) }
+                requests.addTask {
+                    do {
+                        try await client.requestNoResponse(.closeConnection(id: id))
+                        return id
+                    } catch {
+                        return nil
+                    }
+                }
             }
+            for await result in requests {
+                if let result { closed.insert(result) }
+            }
+            return closed
         }
     }
 
@@ -606,9 +670,9 @@ extension AppViewModel {
         self.presentCopiedBanner(tr("ui.banner.copied.logs", entries.count))
     }
 
-    private func runConnectionMutation(actionName: String, operation: @escaping () async throws -> Void) async {
+    private func runConnectionMutation(actionName: String, operation: @escaping () async throws -> Void) async -> Bool {
         let session = self.controllerSessionID
-        await runNoResponseAction(actionName) {
+        return await runNoResponseAction(actionName) {
             try await operation()
             guard self.isCurrentControllerSession(session) else { return }
             await self.refreshConnections()

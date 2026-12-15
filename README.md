@@ -8,11 +8,11 @@
 原生 macOS 菜单栏应用，用 [mihomo](https://github.com/MetaCubeX/mihomo) 管理代理、查看流量、排查分流与网络问题。
 
 [![CI](https://github.com/gyc-12/MihoLens/actions/workflows/ci.yml/badge.svg)](https://github.com/gyc-12/MihoLens/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/gyc-12/MihoLens?include_prereleases)](https://github.com/gyc-12/MihoLens/releases)
+[![Release](https://img.shields.io/github/v/release/gyc-12/MihoLens)](https://github.com/gyc-12/MihoLens/releases/latest)
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)
 [![GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
-[下载安装包](https://github.com/gyc-12/MihoLens/releases) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/gyc-12/MihoLens/issues)
+[下载正式版](https://github.com/gyc-12/MihoLens/releases/latest) · [更新记录](CHANGELOG.md) · [问题反馈](https://github.com/gyc-12/MihoLens/issues)
 
 <img src="docs/public/miholens-light.png" width="42%" alt="MihoLens 浅色面板" />
 <img src="docs/public/miholens-black.png" width="42%" alt="MihoLens 深色面板" />
@@ -36,7 +36,7 @@
    | Apple Silicon | `apple-silicon.dmg` | `apple-silicon-no-core.dmg` |
    | Intel | `intel.dmg` | `intel-no-core.dmg` |
 
-2. 把对应 `.sha256` 与 DMG 放在同一目录，在该目录执行 `shasum -a 256 -c 文件名.dmg.sha256`。首个 Beta 使用临时签名，未经 Apple 公证，请核对下载来源。
+2. 把对应 `.sha256` 与 DMG 放在同一目录，在该目录执行 `shasum -a 256 -c 文件名.dmg.sha256`。`v0.1.0` 使用临时签名，未经 Apple 公证，请核对下载来源。
 3. 打开 DMG，将 `MihoLens.app` 拖入「应用程序」后启动。无核心版如需在本机运行，请先按[快速开始](docs/content/docs/quick-start.mdx)准备可执行的 mihomo 核心。
 4. 从菜单栏打开面板，导入本地 YAML 或订阅，选择配置并启动核心。按需启用系统代理或 TUN，切勿让多个客户端同时接管同一个端口或系统代理。
 

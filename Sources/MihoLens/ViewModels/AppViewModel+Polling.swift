@@ -22,7 +22,7 @@ extension AppViewModel {
 
     private var canAcquireControllerData: Bool {
         guard !isConfiguringConnectionTarget else { return false }
-        return isRemoteTarget || (processManager.isRunning && lifecycle.phase != .connecting)
+        return isRemoteTarget || (processManager.isRunning && lifecycle.phase != .connecting && coreActionState != .stopping)
     }
 
     func refreshFromAPI(includeSlowCalls: Bool) async {
@@ -45,7 +45,6 @@ extension AppViewModel {
         isPanelPresented = presented
         if !presented {
             activatedTabRefreshGeneration += 1
-            cancelProxyPortsAutoSave()
             self.resetTrafficTotalsForHiddenPanel()
             self.releasePanelCachedData()
         }
@@ -222,7 +221,7 @@ extension AppViewModel {
         return config
     }
 
-    private func applyRuntimeConfigSnapshot(_ config: ConfigSnapshot) {
+    func applyRuntimeConfigSnapshot(_ config: ConfigSnapshot) {
         if case let .remote(machine) = self.remoteMachineStore.activeTarget, self.lastSyncedEditableSettings == nil {
             self.lifecycle.phase = .idle
             if self.apiStatus == .failed { self.apiStatus = .degraded }
@@ -587,17 +586,20 @@ extension AppViewModel {
         }
     }
 
-    func runNoResponseAction(_ name: String, operation: () async throws -> Void) async {
+    @discardableResult
+    func runNoResponseAction(_ name: String, operation: () async throws -> Void) async -> Bool {
         let session = self.controllerSessionID
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return false }
         do {
             ensureAPIClient()
             try await operation()
-            guard self.isCurrentControllerSession(session) else { return }
+            guard self.isCurrentControllerSession(session) else { return false }
             appendLog(level: "info", message: tr("log.action.success", name))
+            return true
         } catch {
-            guard self.isCurrentControllerSession(session) else { return }
+            guard self.isCurrentControllerSession(session) else { return false }
             appendLog(level: "error", message: tr("log.action.failed", name, error.localizedDescription))
+            return false
         }
     }
 }

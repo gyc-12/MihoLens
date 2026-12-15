@@ -17,7 +17,7 @@ description: 安装 MihoLens、准备内核、导入配置并完成第一次连�
 
 ### 卸载
 
-先关闭系统代理和 TUN，停核并退出应用，再将 `MihoLens.app` 移入废纸篓。运行时数据目录见下文与 [配置与订阅](/docs/configuration)。
+先关闭系统代理和 TUN，停核并退出应用，再将 `MihoLens.app` 移入废纸篓。运行时数据目录见下文与 [配置与订阅](./configuration.mdx)。
 
 ## 安装与使用前注意事项
 
@@ -57,12 +57,12 @@ description: 安装 MihoLens、准备内核、导入配置并完成第一次连�
 
 点击菜单栏图标打开面板：
 
-1. 首次可先用**默认配置**启动一次，让 Mihomo 准备 GEO 等资源（需要网络可达）。
+1. 首次可先使用默认的 `MihoLens.yaml` 测试启动。它仅直连，不提供代理节点，也无须先下载 GEO 或订阅。
 2. 选择「导入本地配置」或「导入订阅链接」。
 3. 在「切换配置」中选中目标配置。
 4. 如需示例 YAML，可在配置目录中查看并按自己的订阅修改。
 
-配置发现规则与订阅维护见 [配置与订阅](/docs/configuration)。
+配置发现规则与订阅维护见 [配置与订阅](./configuration.mdx)。
 
 ## 4. 启动并验证（快速上手）
 
@@ -88,7 +88,7 @@ description: 安装 MihoLens、准备内核、导入配置并完成第一次连�
 rm -f "$HOME/Library/Application Support/MihoLens/cache.db"
 ```
 
-使用 TUN 时，切换内核后可能需要重新完成管理员授权（root + setuid）。详见 [系统代理与 TUN](/docs/network-mode)。
+使用 TUN 时，切换内核后可能需要重新完成管理员授权（root + setuid）。详见 [系统代理与 TUN](./network-mode.mdx)。
 
 ## 常用快捷键（可选）
 
@@ -99,16 +99,16 @@ rm -f "$HOME/Library/Application Support/MihoLens/cache.db"
 - <kbd>⌘⇧R</kbd> 启动/重启内核 · <kbd>⌘⇧.</kbd> 停止内核  
 - <kbd>⌘⌥1</kbd>…<kbd>⌘⌥5</kbd> 切换面板标签  
 
-完整列表与限制见 [日常使用 · 键盘快捷键](/docs/daily-use#键盘快捷键)。
+完整列表与限制见 [日常使用 · 键盘快捷键](./daily-use.mdx#键盘快捷键)。
 
 ## 下一步
 
 按文档结构继续：
 
-1. [功能总览](/docs/features) — 看全量能力对照
-2. [配置与订阅](/docs/configuration) — 数据目录、导入与刷新
-3. [日常使用](/docs/daily-use) — 节点 / 分流 / 连接 / 日志与快捷键
-4. [系统代理与 TUN](/docs/network-mode) — 正式接管系统流量
-5. [设置与维护](/docs/settings) — 自启、端口、缓存与 Geo
+1. [功能总览](./features.mdx) — 看全量能力对照
+2. [配置与订阅](./configuration.mdx) — 数据目录、导入与刷新
+3. [日常使用](./daily-use.mdx) — 节点 / 分流 / 连接 / 日志与快捷键
+4. [系统代理与 TUN](./network-mode.mdx) — 正式接管系统流量
+5. [设置与维护](./settings.mdx) — 自启、端口、缓存与 Geo
 
-进阶场景见 [SSID 策略](/docs/ssid-strategy)、[远程机器](/docs/remote-machine)；排障见 [常见问题](/docs/troubleshooting)。
+进阶场景见 [SSID 策略](./ssid-strategy.mdx)、[远程机器](./remote-machine.mdx)；排障见 [常见问题](./troubleshooting.mdx)。

@@ -136,6 +136,7 @@ final class AppViewModel: ObservableObject {
 
     @Published var nativeRuleDocumentError: String?
     @Published var nativeRuleEditorContext: NativeRuleEditorContext?
+    @Published var ruleLibraryContext: RuleLibraryContext?
     @Published var nativeRuleSavingIndex: Int?
     @Published var nativeRuleSaveNotice: String?
     var lastRuleSaveApplied = false
@@ -298,6 +299,7 @@ final class AppViewModel: ObservableObject {
             || self.proxyProviderEditorContext != nil
             || self.groupEditorContext != nil
             || self.nativeRuleEditorContext != nil
+            || self.ruleLibraryContext != nil
             || self.connectionDetailContext != nil
             || self.proxyGroupDetailName != nil
             || self.networkCheckContext != nil
@@ -334,11 +336,25 @@ final class AppViewModel: ObservableObject {
         self.settingsSyncingKey != nil
     }
 
-    @Published var settingsErrorMessage: String?
+    enum SettingsFailure: Equatable {
+        case message(String)
+        case lastProxyPort
+    }
+
+    @Published var settingsFailure: SettingsFailure?
+    var settingsErrorMessage: String? {
+        get {
+            switch settingsFailure {
+            case let .message(text): text
+            case .lastProxyPort: tr("app.settings.error.last_proxy_port")
+            case nil: nil
+            }
+        }
+        set { settingsFailure = newValue.map(SettingsFailure.message) }
+    }
+
     @Published var settingsSavedMessage: String?
     var lastSyncedEditableSettings: EditableSettingsSnapshot?
-    var preserveLocalSettingsOnNextSync = false
-    var pendingAppLaunchOverlaySettings: EditableSettingsSnapshot?
     var suppressSettingsPersistence = false
 
     var statusText: String {
@@ -439,11 +455,11 @@ final class AppViewModel: ObservableObject {
     }
 
     var isModeSwitchEnabled: Bool {
-        (self.isRemoteTarget || self.processManager.isRunning) && self.apiStatus == .healthy && !self.isQuickRuleSaving
+        (self.isRemoteTarget || self.canEditCoreFlags) && self.apiStatus == .healthy && !self.isQuickRuleSaving
     }
 
     var isTunToggleEnabled: Bool {
-        self.isRuntimeRunning && !self.isCoreActionProcessing && !self.isTunSyncing
+        self.isRuntimeRunning && (self.isRemoteTarget || self.canEditCoreFlags) && !self.isCoreActionProcessing && !self.isTunSyncing
     }
 
     var autoStartCoreEnabled: Bool {
@@ -532,7 +548,7 @@ final class AppViewModel: ObservableObject {
     let editableSettingsSnapshotKey = "miholens.settings.editable.snapshot.v1"
     let systemProxyEnabledOnQuitKey = "miholens.system_proxy.enabled_on_quit"
     let systemProxyExceptionsKey = "miholens.system_proxy.exceptions.v1"
-    let tunStackKey = "miholens.tun.stack"
+    var tunProcessAwaitingRestart: CoreLifecycleStatus?
     let ssidStrategyRulesKey = "miholens.ssid.strategy.rules.v1"
     let uiLanguageKey = "miholens.ui.language"
     private static let trafficStatisticsEnabledKey = "miholens.traffic_statistics.enabled"
@@ -610,7 +626,6 @@ final class AppViewModel: ObservableObject {
     var isNetworkReachabilityMonitoring = false
     var isSSIDStrategyMonitoring = false
     var pendingCoreFeatureRecoveryState: CoreFeatureRecoveryState?
-    var deferredEditableSettingsOverlay: (snapshot: EditableSettingsSnapshot, syncingKey: String)?
     var remoteConfigSubscriptions: [String: RemoteConfigSubscription] = [:]
     var ssidStrategyLastLogFingerprint: String?
     var pendingSSIDBindingConfigFileName: String?

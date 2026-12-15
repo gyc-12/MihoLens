@@ -12,6 +12,9 @@ extension SystemTabView {
         return VStack(spacing: 0) {
             self.settingsCardHeader(self.tr("ui.section.proxy_ports"), symbol: "point.3.connected.trianglepath.dotted")
             VStack(alignment: .leading, spacing: Layout.space4) {
+                if self.appViewModel.settingsFailure == .lastProxyPort, let message = self.appViewModel.settingsErrorMessage {
+                    SheetNote(text: message, tint: self.nativeWarning, symbol: "exclamationmark.triangle.fill")
+                }
                 ForEach(visible, id: \.self) { kind in
                     if kind == firstTransparent {
                         Divider()
@@ -30,7 +33,7 @@ extension SystemTabView {
             .menuRowPadding(vertical: Layout.space4)
         }
         .appSectionCard()
-        .disabled(!self.appViewModel.canEditControllerSettings)
+        .disabled(!self.appViewModel.canEditCoreFlags)
     }
 
     private func portField(_ kind: ProxyPortKind) -> (titleKey: String, symbol: String, raw: Binding<String>) {

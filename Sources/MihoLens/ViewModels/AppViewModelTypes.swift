@@ -58,7 +58,7 @@ enum ConfigLogLevel: String, CaseIterable, Identifiable {
     }
 }
 
-enum ConfigPatchValue {
+enum ConfigPatchValue: Sendable, Equatable {
     case bool(Bool)
     case int(Int)
     case string(String)
@@ -311,6 +311,21 @@ struct SystemProxyPorts: Equatable {
     let socksPort: Int?
 
     static let disabled = SystemProxyPorts(httpPort: nil, httpsPort: nil, socksPort: nil)
+
+    static func resolve(mixedPort: Int?, httpPort: Int?, socksPort: Int?) -> SystemProxyPorts {
+        func normalizedPort(_ value: Int?) -> Int? {
+            guard let value, (1...65535).contains(value) else { return nil }
+            return value
+        }
+        if let mixed = normalizedPort(mixedPort) {
+            return SystemProxyPorts(httpPort: mixed, httpsPort: mixed, socksPort: mixed)
+        }
+        let resolvedHTTPPort = normalizedPort(httpPort)
+        return SystemProxyPorts(
+            httpPort: resolvedHTTPPort,
+            httpsPort: resolvedHTTPPort,
+            socksPort: normalizedPort(socksPort))
+    }
 
     var hasEnabledPort: Bool {
         self.httpPort != nil || self.httpsPort != nil || self.socksPort != nil

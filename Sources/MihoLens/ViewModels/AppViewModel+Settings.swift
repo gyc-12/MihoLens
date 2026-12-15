@@ -57,11 +57,15 @@ extension AppViewModel {
     }
 
     func applyEditableCoreSetting(_ setting: EditableCoreSetting, to value: Bool) async {
-        guard let keyPath = self.boolStateKeyPath(for: setting) else {
+        guard self.boolStateKeyPath(for: setting) != nil else {
             assertionFailure("Setting \(setting.configKey) does not accept Bool updates")
             return
         }
-        await self.applyBooleanSetting(keyPath, configKey: setting.configKey, value: value)
+        if self.isRemoteTarget {
+            await self.patchSingleConfig(setting.configKey, value: .bool(value))
+        } else {
+            await self.saveLocalCoreSettings([setting.configKey: .bool(value)], label: setting.configKey)
+        }
     }
 
     func applyEditableCoreSetting(_ setting: EditableCoreSetting, to value: String) async {
@@ -77,37 +81,60 @@ extension AppViewModel {
             return
         }
 
-        await self.patchSingleConfig(setting.configKey, value: .string(normalized))
+        if isRemoteTarget {
+            await patchSingleConfig(setting.configKey, value: .string(normalized))
+        } else {
+            await saveLocalCoreSettings([setting.configKey: .string(normalized)], label: setting.configKey)
+        }
     }
 
     func applyProxyPorts(autoSaved: Bool = false) async {
-        guard self.canEditControllerSettings else { return }
-        guard let body = self.validatedPortPatchBody(
-            fields: self.proxyPortFields,
-            errorMessageKey: "app.settings.error.port_range",
-            skipEmptyValues: false)
-        else { return }
-
-        let syncingKey = autoSaved ? "ports-auto" : "ports"
-        let successMessage = autoSaved ? tr("app.settings.saved.ports_auto") : tr("app.settings.saved.ports")
-        await self.patchConfigBody(body, syncingKey: syncingKey, successMessage: successMessage)
+        guard self.canEditCoreFlags else { return }
+        cancelProxyPortsAutoSave()
+        let fields = proxyPortFields.filter { field in
+            guard let previous = lastSyncedEditableSettings else { return !field.value.trimmed.isEmpty }
+            return field.value.trimmed != previous.proxyPortText(for: field.key)
+        }
+        guard !fields.isEmpty, let body = validatedPortPatchBody(
+            fields: fields, errorMessageKey: "app.settings.error.port_range", skipEmptyValues: false) else { return }
+        if isRemoteTarget {
+            if requiresSystemProxyListener,
+               !Self.resolveSystemProxyPorts(mixedPort: Int(settingsMixedPort.trimmed),
+                   httpPort: Int(settingsPort.trimmed), socksPort: Int(settingsSocksPort.trimmed)).hasEnabledPort {
+                if let previous = lastSyncedEditableSettings { applyEditableSettingsSnapshotToUI(previous) }
+                clearSettingsFeedback()
+                settingsFailure = .lastProxyPort
+                return
+            }
+            let success = tr(autoSaved ? "app.settings.saved.ports_auto" : "app.settings.saved.ports")
+            await patchConfigBody(body, syncingKey: autoSaved ? "ports-auto" : "ports", successMessage: success)
+        } else {
+            // A port edit must not turn all omitted ports into explicit overrides.
+            let saved = await saveLocalCoreSettings(body, label: fields.map(\.key).joined(separator: ", "))
+            if !saved, let previous = lastSyncedEditableSettings {
+                applyEditableSettingsSnapshotToUI(previous)
+            }
+        }
     }
 
     func scheduleProxyPortsAutoSaveIfNeeded() {
-        guard self.canEditControllerSettings, !suppressSettingsPersistence else { return }
-        guard settingsSyncingKey == nil else { return }
-
+        guard canEditControllerSettings, !suppressSettingsPersistence else { return }
         controllerSession.proxyPortsAutoSaveTask?.cancel()
-        let session = self.controllerSessionID
+        let session = controllerSessionID
+        let target = configService.selectedConfig
         controllerSession.proxyPortsAutoSaveTask = Task { [weak self] in
             do {
-                try await Task.sleep(nanoseconds: 750_000_000)
-            } catch {
-                return
-            }
-
+                try await Task.sleep(for: .milliseconds(750))
+                // An unrelated native edit may own the writer. Preserve the field until it
+                // completes, but never replay a draft in another session or on a different file.
+                while let self, self.isCurrentControllerSession(session), self.canEditControllerSettings,
+                      !self.canEditCoreFlags {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch { return }
             guard let self, self.isCurrentControllerSession(session) else { return }
             self.controllerSession.proxyPortsAutoSaveTask = nil
+            guard self.isRemoteTarget || self.configService.selectedConfig == target else { return }
             await self.applyProxyPorts(autoSaved: true)
         }
     }
@@ -120,46 +147,25 @@ extension AppViewModel {
     func syncEditableSettings(from config: ConfigSnapshot) {
         let incoming = EditableSettingsSnapshot(config: config)
 
-        if preserveLocalSettingsOnNextSync {
-            preserveLocalSettingsOnNextSync = false
-            lastSyncedEditableSettings = incoming
-            persistEditableSettingsSnapshot()
-            return
-        }
-
-        guard let previous = lastSyncedEditableSettings else {
-            self.applyEditableSettingsSnapshotToUI(incoming)
-            lastSyncedEditableSettings = incoming
-            persistEditableSettingsSnapshot()
-            return
-        }
-
-        suppressSettingsPersistence = true
-        self.syncEditableFields(
-            from: previous,
-            to: incoming,
-            fields: [
-                (\.settingsAllowLan, \.allowLan),
-                (\.settingsIPv6, \.ipv6),
-                (\.settingsTCPConcurrent, \.tcpConcurrent),
-                (\.isTunEnabled, \.tunEnabled),
+        // Only unsent text edits may diverge from a fresh controller read. In particular,
+        // never replay mode, ports, TUN or log level from another profile's preferences.
+        let previous = lastSyncedEditableSettings
+        if controllerSession.proxyPortsAutoSaveTask != nil, let previous {
+            settingsAllowLan = incoming.allowLan
+            settingsIPv6 = incoming.ipv6
+            settingsTCPConcurrent = incoming.tcpConcurrent
+            settingsLogLevel = incoming.logLevel
+            currentMode = incoming.mode
+            isTunEnabled = incoming.tunEnabled
+            syncEditableFields(from: previous, to: incoming, fields: [
+                (\.settingsPort, \.port), (\.settingsSocksPort, \.socksPort), (\.settingsMixedPort, \.mixedPort),
+                (\.settingsRedirPort, \.redirPort), (\.settingsTProxyPort, \.tproxyPort),
             ])
-
-        self.syncEditableFields(
-            from: previous,
-            to: incoming,
-            fields: [
-                (\.settingsLogLevel, \.logLevel),
-                (\.settingsPort, \.port),
-                (\.settingsSocksPort, \.socksPort),
-                (\.settingsMixedPort, \.mixedPort),
-                (\.settingsRedirPort, \.redirPort),
-                (\.settingsTProxyPort, \.tproxyPort),
-            ])
-        suppressSettingsPersistence = false
-
+        } else {
+            applyEditableSettingsSnapshotToUI(incoming)
+        }
         lastSyncedEditableSettings = incoming
-        persistEditableSettingsSnapshot()
+        if controllerSession.proxyPortsAutoSaveTask == nil { persistEditableSettingsSnapshot() }
     }
 
     func currentEditableSettingsSnapshot() -> EditableSettingsSnapshot {
@@ -176,94 +182,17 @@ extension AppViewModel {
             redirPort: settingsRedirPort,
             tproxyPort: settingsTProxyPort)
     }
+}
 
-    func applyPendingAppLaunchSettingsOverlayIfNeeded() async {
-        guard !self.isRemoteTarget, let overlay = pendingAppLaunchOverlaySettings else { return }
-        guard apiStatus == .healthy else { return }
-        pendingAppLaunchOverlaySettings = nil
-        _ = await self.applyEditableSettingsOverlay(
-            overlay,
-            syncingKey: "app-launch-overlay",
-            successMessage: "")
-    }
-
-    func syncEditableSettingsOverlayForCoreBootstrap(
-        _ overlay: EditableSettingsSnapshot,
-        syncingKey: String) async
-    {
-        self.deferredEditableSettingsOverlay = (snapshot: overlay, syncingKey: syncingKey)
-
-        if await self.applyDeferredEditableSettingsOverlayIfPossible() {
-            self.controllerSession.deferredEditableSettingsOverlayTask?.cancel()
-            self.controllerSession.deferredEditableSettingsOverlayTask = nil
-            return
+private extension EditableSettingsSnapshot {
+    func proxyPortText(for key: String) -> String {
+        switch key {
+        case "port": port
+        case "socks-port": socksPort
+        case "mixed-port": mixedPort
+        case "redir-port": redirPort
+        case "tproxy-port": tproxyPort
+        default: ""
         }
-
-        self.scheduleDeferredEditableSettingsOverlaySync()
-    }
-
-    func cancelDeferredEditableSettingsOverlaySync() {
-        self.controllerSession.deferredEditableSettingsOverlayTask?.cancel()
-        self.controllerSession.deferredEditableSettingsOverlayTask = nil
-        self.deferredEditableSettingsOverlay = nil
-    }
-
-    @discardableResult
-    func applyEditableSettingsOverlay(
-        _ overlay: EditableSettingsSnapshot,
-        syncingKey: String,
-        successMessage: String) async -> Bool
-    {
-        let session = self.controllerSessionID
-        let fallback = lastSyncedEditableSettings
-        let resolvedLogLevel = overlay.logLevel.trimmed.isEmpty
-            ? (fallback?.logLevel ?? ConfigLogLevel.info.rawValue)
-            : overlay.logLevel
-
-        guard ConfigLogLevel(rawValue: resolvedLogLevel) != nil else {
-            settingsErrorMessage = tr("app.settings.error.overlay_invalid_log_level", resolvedLogLevel)
-            settingsSavedMessage = nil
-            return false
-        }
-
-        let resolvedPortFields = [
-            SettingsPortField(key: "port", value: overlay.port.trimmedNonEmpty ?? fallback?.port.trimmed ?? ""),
-            SettingsPortField(
-                key: "socks-port",
-                value: overlay.socksPort.trimmedNonEmpty ?? fallback?.socksPort.trimmed ?? ""),
-            SettingsPortField(
-                key: "mixed-port",
-                value: overlay.mixedPort.trimmedNonEmpty ?? fallback?.mixedPort.trimmed ?? ""),
-            SettingsPortField(
-                key: "redir-port",
-                value: overlay.redirPort.trimmedNonEmpty ?? fallback?.redirPort.trimmed ?? ""),
-            SettingsPortField(
-                key: "tproxy-port",
-                value: overlay.tproxyPort.trimmedNonEmpty ?? fallback?.tproxyPort.trimmed ?? ""),
-        ]
-        guard let portBody = validatedPortPatchBody(
-            fields: resolvedPortFields,
-            errorMessageKey: "app.settings.error.overlay_port_range",
-            skipEmptyValues: true)
-        else { return false }
-
-        var body: [String: ConfigPatchValue] = [
-            "mode": .string(overlay.mode.rawValue),
-            "allow-lan": .bool(overlay.allowLan),
-            "ipv6": .bool(overlay.ipv6),
-            "tcp-concurrent": .bool(overlay.tcpConcurrent),
-            "log-level": .string(resolvedLogLevel),
-        ]
-        let tunBody = await self.tunOverlayPatchBody(enabled: overlay.tunEnabled)
-        guard self.isCurrentControllerSession(session) else { return false }
-        body["tun"] = .object(tunBody)
-        for (key, value) in portBody {
-            body[key] = value
-        }
-
-        return await self.patchConfigBody(
-            body,
-            syncingKey: syncingKey,
-            successMessage: successMessage)
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 struct CoreLifecycleCoordinator {
-    enum Writer { case rules, dns, sniffer, providers, replacement, restore }
+    enum Writer { case rules, dns, sniffer, coreFlag, providers, replacement, restore }
     enum Phase { case idle, connecting, failed }
     var writer: Writer?
     var action: CoreActionState = .idle
@@ -51,7 +51,6 @@ final class ControllerSessionCoordinator {
     var selectionGeneration = 0
     var providerRefreshTask: Task<Void, Never>?
     var proxyPortsAutoSaveTask: Task<Void, Never>?
-    var deferredEditableSettingsOverlayTask: Task<Void, Never>?
     var startupRefreshTask: Task<Void, Never>?
     var settingsFeedbackClearTask: Task<Void, Never>?
     var coreVersionRefreshTask: Task<Void, Never>?
@@ -62,8 +61,6 @@ final class ControllerSessionCoordinator {
         providerRefreshTask = nil
         proxyPortsAutoSaveTask?.cancel()
         proxyPortsAutoSaveTask = nil
-        deferredEditableSettingsOverlayTask?.cancel()
-        deferredEditableSettingsOverlayTask = nil
         startupRefreshTask?.cancel()
         startupRefreshTask = nil
         settingsFeedbackClearTask?.cancel()

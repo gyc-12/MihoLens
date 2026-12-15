@@ -60,12 +60,7 @@ extension AppViewModel {
         let session = self.controllerSessionID
         self.isRuleProvidersRefreshing = false
         self.modeSwitchInFlight = false
-        self.cancelDeferredEditableSettingsOverlaySync()
         self.cancelProxyPortsAutoSave()
-        self.pendingAppLaunchOverlaySettings = nil
-        self.preserveLocalSettingsOnNextSync = false
-        self.settingsErrorMessage = nil
-        self.settingsSavedMessage = nil
         self.apiClient = nil
         self.controllerSecret = nil
         self.apiStatus = .unknown

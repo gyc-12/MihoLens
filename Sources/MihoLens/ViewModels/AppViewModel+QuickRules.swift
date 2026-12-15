@@ -86,6 +86,7 @@ extension AppViewModel {
     }
 
     func quickRuleErrorText(_ error: Error) -> String {
+        if error is NativeRuleListEditor.Failure { return self.tr("ui.native_rule.delete_unsafe") }
         if let applicationError = error as? ApplicationRoutingError {
             switch applicationError {
             case .invalidApplication: return self.tr("ui.app_rule.error.application")

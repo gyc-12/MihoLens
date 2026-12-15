@@ -41,7 +41,8 @@ extension AppViewModel {
                 self.acquisition.invalidateFrames(collector: self.trafficStatisticsCollector)
                 self.connectionsStore.invalidateStreamSnapshot()
             }
-            guard shouldLog else { return }
+            let planned = !self.isRemoteTarget && (self.coreActionState == .stopping || self.coreActionState == .restarting)
+            guard shouldLog, !planned else { return }
             let label = StreamKind.allCases.first(where: { $0.key == key })?.label ?? key
             self.appendLog(
                 level: "error", message: tr("log.stream.disconnected", tr(label), message))

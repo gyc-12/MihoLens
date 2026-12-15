@@ -34,24 +34,66 @@ struct NativeRuleService {
             subRuleNames: (dictionary["sub-rules"] as? [String: Any] ?? [:]).keys.sorted())
     }
 
-    func prepare(document: NativeRuleDocument, entry: NativeRuleEntry, raw: String, isCustom: Bool) throws
-        -> NativeRuleEdit
-    {
-        guard document.entries.indices.contains(entry.index), document.entries[entry.index] == entry,
-            try Data(contentsOf: document.configURL) == document.originalData
+    func prepare(document: NativeRuleDocument, entry: NativeRuleEntry, raw: String, isCustom: Bool,
+                 allowExpansion: Bool = true) throws -> NativeRuleEdit {
+        try validate(raw: raw, document: document)
+        try verify(document: document, entry: entry)
+        guard raw != entry.raw || isCustom != entry.isCustom else { return edit(document: document, updated: document.originalData) }
+        var entries = document.entries
+        entries[entry.index] = NativeRuleEntry(index: entry.index, raw: raw, isCustom: isCustom, sourcePath: entry.sourcePath)
+        do {
+            return try change(document, .replace(at: entry.index, value: raw), custom: isCustom, entries: entries)
+        } catch NativeRuleListEditor.Failure.unsafeLayout where allowExpansion {
+            // Legacy programmatic callers may explicitly allow expansion; the Routing UI never does.
+            let updated = try rewrite(document: document, entries: entries, changedIndex: entry.index)
+            return edit(document: document, updated: updated)
+        }
+    }
+
+    func prepareInsertion(document: NativeRuleDocument, index: Int, raw: String, isCustom: Bool) throws -> NativeRuleEdit {
+        try validate(raw: raw, document: document)
+        try verify(document: document, entry: nil)
+        guard (0...document.entries.count).contains(index) else { throw QuickRuleError.contextChanged }
+        var entries = document.entries
+        entries.insert(NativeRuleEntry(index: index, raw: raw, isCustom: isCustom), at: index)
+        return try change(document, .insert(at: index, value: raw), custom: isCustom, entries: entries)
+    }
+
+    /// Starred and unstarred rules have the same editing rights. Never identify a rule by text.
+    func prepareDeletion(document: NativeRuleDocument, entry: NativeRuleEntry) throws -> NativeRuleEdit {
+        try verify(document: document, entry: entry)
+        var entries = document.entries
+        entries.remove(at: entry.index)
+        return try change(document, .remove(at: entry.index), custom: nil, entries: entries)
+    }
+
+    private func verify(document: NativeRuleDocument, entry: NativeRuleEntry?) throws {
+        guard try Data(contentsOf: document.configURL) == document.originalData,
+              try read(configURL: document.configURL, data: document.originalData).entries == document.entries
         else { throw QuickRuleError.contextChanged }
-        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-        else { throw QuickRuleError.invalidRuleText }
+        if let entry {
+            guard document.entries.indices.contains(entry.index), document.entries[entry.index] == entry
+            else { throw QuickRuleError.contextChanged }
+        }
+    }
+
+    func validate(raw: String, document: NativeRuleDocument) throws {
+        guard !raw.trimmed.isEmpty, !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !raw.contains(where: \.isNewline) else { throw QuickRuleError.invalidRuleText }
         if let syntax = NativeRuleSyntax(raw: raw) {
             let targets = syntax.targetsSubRule ? document.subRuleNames : document.policies
             guard targets.contains(syntax.target) else { throw QuickRuleError.invalidPolicy }
+            if syntax.type != "MATCH" && syntax.payload.trimmed.isEmpty { throw QuickRuleError.invalidRuleText }
         }
-        var entries = document.entries
-        entries[entry.index] = NativeRuleEntry(
-            index: entry.index, raw: raw, isCustom: isCustom, sourcePath: entry.sourcePath)
-        let updated = try self.rewrite(document: document, entries: entries, changedIndex: entry.index)
-        return self.edit(document: document, updated: updated)
+    }
+
+    private func change(_ document: NativeRuleDocument, _ operation: RuleListChange, custom: Bool?,
+                        entries: [NativeRuleEntry]) throws -> NativeRuleEdit {
+        let updated = try NativeRuleListEditor.yaml(document.originalData, path: ["rules"],
+                                                     values: document.entries.map(\.raw), change: operation, custom: custom)
+        guard try Self.customIndices(data: updated, rules: entries.map(\.raw)) == Set(entries.indices.filter { entries[$0].isCustom })
+        else { throw NativeRuleListEditor.Failure.unsafeLayout }
+        return edit(document: document, updated: updated)
     }
 
     func prepend(rule: QuickRoutingRule, document: NativeRuleDocument) throws -> Data {
@@ -220,7 +262,7 @@ struct NativeRuleService {
         return comments
     }
 
-    private static func comment(in text: String, style: Node.Scalar.Style) -> String {
+    static func comment(in text: String, style: Node.Scalar.Style) -> String {
         var quote: Character? = style == .singleQuoted ? "'" : (style == .doubleQuoted ? "\"" : nil)
         var index = quote.flatMap { text.firstIndex(of: $0) }.map { text.index(after: $0) } ?? text.startIndex
         while index < text.endIndex {

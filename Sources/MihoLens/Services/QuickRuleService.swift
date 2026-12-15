@@ -92,7 +92,9 @@ struct QuickRuleService {
                 guard parts.count >= 3, parts[0] == "RULE-SET", parts[1] == name else { return nil }
                 return parts[2]
             }
-            guard !policies.isEmpty else { return nil }
+            guard !policies.isEmpty,
+                  RuleLibraryService(homeDirectory: homeDirectory).exclusivelyOwned(url, by: name, config: configURL, original: data)
+            else { return nil }
             return LocalRuleProvider(
                 name: name,
                 url: url,
@@ -206,8 +208,16 @@ struct QuickRuleService {
     }
 
     /// Merge the actual core settings, including the complete TUN object, into native YAML.
-    func reloadPayload(_ data: Data, runtime: [String: JSONValue], settingsFromFile: Set<String> = []) throws -> String {
+    func reloadPayload(_ data: Data, runtime: [String: JSONValue], settingsFromFile: Set<String> = [],
+                       requireProxyListener: Bool = false) throws -> String {
         var document = try self.document(data)
+        if requireProxyListener {
+            let fields = NativeCoreSettingsService.fileSettings(document)
+            guard SystemProxyPorts.resolve(mixedPort: Int(fields.mixedPort),
+                    httpPort: Int(fields.port), socksPort: Int(fields.socksPort)).hasEnabledPort else {
+                throw NativeCoreSettingsService.Failure.lastProxyPort
+            }
+        }
         let keys = ["mode", "allow-lan", "ipv6", "tcp-concurrent", "log-level", "port", "socks-port",
                     "mixed-port", "redir-port", "tproxy-port", "tun", "bind-address", "find-process-mode",
                     "interface-name", "sniffing", "skip-auth-prefixes", "lan-allowed-ips", "lan-disallowed-ips"]
@@ -216,7 +226,14 @@ struct QuickRuleService {
             if let value = runtime[key], case .null = value { continue }
             if let value = runtime[key] { document[key] = value.foundationObject }
         }
-        if case .object(let values) = runtime["tun"] {
+        if settingsFromFile.contains("tun"), var tun = document["tun"] as? [String: Any],
+           tun["enable"] as? Bool == true, runtime["tun"]?.isEnabledTun != true {
+            // A live import/restore must not start capturing the machine's traffic.
+            // Leave the file intact; the user can enable TUN explicitly afterwards.
+            tun["enable"] = false
+            document["tun"] = tun
+        }
+        if !settingsFromFile.contains("tun"), case .object(let values) = runtime["tun"] {
             var tun = values.mapValues(\.foundationObject)
             // GET /configs omits zero values. RawConfig has nonzero defaults for these fields.
             // Explicit zeros prevent reload from resurrecting addresses/options disabled at runtime.
@@ -320,5 +337,12 @@ struct QuickRuleService {
             )
         }
         return try finish(Yams.serialize(node: root, allowUnicode: true))
+    }
+}
+
+private extension JSONValue {
+    var isEnabledTun: Bool {
+        if case .object(let values) = self, case .bool(true) = values["enable"] { return true }
+        return false
     }
 }

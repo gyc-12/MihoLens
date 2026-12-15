@@ -144,6 +144,22 @@ enum Endpoint {
         }
     }
 
+    /// A status alone is not actionable. Never log dynamic node names, IDs or URL queries.
+    var diagnosticRoute: String {
+        let route: String = switch self {
+        case .groupDelay: "/group/:group/delay"
+        case .proxyDelay: "/proxies/:node/delay"
+        case .switchProxy: "/proxies/:group"
+        case .proxyProvider, .updateProxyProvider: "/providers/proxies/:provider"
+        case .proxyProviderHealthcheck: "/providers/proxies/:provider/healthcheck"
+        case .proxyProviderProxyHealthcheck: "/providers/proxies/:provider/:node/healthcheck"
+        case .updateRuleProvider: "/providers/rules/:provider"
+        case .closeConnection: "/connections/:id"
+        default: path
+        }
+        return method.rawValue + " " + route
+    }
+
     var queryItems: [URLQueryItem] {
         switch self {
         case let .logs(level):
@@ -192,7 +208,7 @@ enum Endpoint {
              let .proxyDelay(_, _, timeout, _),
              let .proxyProviderProxyHealthcheck(_, _, _, timeout):
             max(5, TimeInterval(timeout) / 1000.0 + 2)
-        case .upgradeCore, .upgradeGeo, .putConfigs, .updateProxyProvider:
+        case .upgradeCore, .upgradeGeo, .putConfigs, .updateProxyProvider, .updateRuleProvider:
             60
         case .dnsQuery:
             6
@@ -204,7 +220,7 @@ enum Endpoint {
     var usesLongRunningSession: Bool {
         switch self {
         case .groupDelay, .proxyDelay, .proxyProviderHealthcheck, .proxyProviderProxyHealthcheck,
-             .putConfigs, .updateProxyProvider:
+             .putConfigs, .updateProxyProvider, .updateRuleProvider:
             true
         default:
             false
@@ -329,8 +345,9 @@ final class MihomoAPIService: MihomoAPITransporting, @unchecked Sendable {
                 }
 
                 guard 200..<300 ~= http.statusCode else {
-                    let message = String(data: data, encoding: .utf8) ?? "unknown error"
-                    throw APIError.statusCode(http.statusCode, message)
+                    let message = (String(data: data, encoding: .utf8) ?? "unknown error")
+                        .replacingOccurrences(of: #"(?i)https?://[^\s"\\]+"#, with: "<url>", options: .regularExpression)
+                    throw APIError.statusCode(http.statusCode, "\(endpoint.diagnosticRoute): \(message)")
                 }
                 return data
             } catch {

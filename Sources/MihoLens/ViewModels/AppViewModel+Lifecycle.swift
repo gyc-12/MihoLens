@@ -4,7 +4,6 @@ import Foundation
 @MainActor
 extension AppViewModel {
     private struct CoreBootstrapOptions {
-        let overlaySyncingKey: String
         let providerTrigger: ProviderRefreshTrigger
         let refreshProxyGroupsAfterBootstrap: Bool
         let refreshSystemProxyBeforeOverlay: Bool
@@ -25,9 +24,6 @@ extension AppViewModel {
         }
         coreActionState = .starting
         defer { finishCoreAction() }
-        var settingsOverlay = currentEditableSettingsSnapshot()
-        settingsOverlay = self.overlayApplyingPendingCoreFeatureRecovery(settingsOverlay)
-        preserveLocalSettingsOnNextSync = true
         do {
             guard let configPath = await resolveSelectedConfigPath() else {
                 let message = tr("log.start.no_config")
@@ -37,10 +33,8 @@ extension AppViewModel {
 
             let url = URL(fileURLWithPath: configPath)
             let baseline = try Data(contentsOf: url)
-            settingsOverlay = try await prepareTunOverlayForCoreStartup(settingsOverlay)
 
             guard await self.validateConfigBeforeCoreLaunch(configPath: configPath) else {
-                preserveLocalSettingsOnNextSync = false
                 if trigger == .auto {
                     let fileName = URL(fileURLWithPath: configPath).lastPathComponent
                     startupErrorMessage = tr("app.config.validation_failed.startup", fileName)
@@ -63,16 +57,13 @@ extension AppViewModel {
 
             await self.completeCoreBootstrap(
                 configPath: configPath,
-                settingsOverlay: settingsOverlay,
                 options: CoreBootstrapOptions(
-                    overlaySyncingKey: "start-overlay",
                     providerTrigger: .start,
                     refreshProxyGroupsAfterBootstrap: false,
                     refreshSystemProxyBeforeOverlay: true,
                     refreshSystemProxyAfterBootstrap: false,
                     autoTestGroupLatencies: true))
         } catch {
-            preserveLocalSettingsOnNextSync = false
             if !self.processManager.isRunning { self.resetStoppedRuntime(failed: true) }
             let message = tr("log.start.failed", self.coreErrorMessage(error))
             self.reportCoreStartFailure(message: message, trigger: trigger, markFailedOnManual: true)
@@ -108,8 +99,8 @@ extension AppViewModel {
             fallbackRecovery: recoverySnapshotBeforeStop,
             transitionKind: .stop,
             disableRuntimeTunBeforeStop: trigger == .networkLoss)
-        self.cancelDeferredEditableSettingsOverlaySync()
         cancelProviderRefresh(reason: "stop requested")
+        self.cancelPolling()
         await self.processManager.stop()
         self.resetStoppedRuntime(failed: false)
     }
@@ -122,14 +113,11 @@ extension AppViewModel {
         self.lifecycle.phase = failed ? .failed : .idle
         self.apiStatus = failed ? .failed : .unknown
         self.isTunEnabled = false
-        self.preserveLocalSettingsOnNextSync = false
     }
 
     private func beginLocalControllerSession() {
         self.cancelPolling()
         self.invalidateControllerSession()
-        self.deferredEditableSettingsOverlay = nil
-        self.pendingAppLaunchOverlaySettings = nil
         self.modeSwitchInFlight = false
         self.isRuleProvidersRefreshing = false
         self.activatedTabRefreshGeneration += 1
@@ -185,14 +173,12 @@ extension AppViewModel {
             guard configService.selectedConfig == previous, try Data(contentsOf: url) == baseline else {
                 throw QuickRuleError.contextChanged
             }
-            preserveLocalSettingsOnNextSync = true
             cancelProviderRefresh(reason: "restart requested")
             let recoverySnapshotBeforeRestart = self.currentCoreFeatureRecoverySnapshot()
             await self.prepareCoreFeatureRecoveryBeforeCoreTransition(
                 fallbackRecovery: recoverySnapshotBeforeRestart,
                 transitionKind: .restart,
                 disableRuntimeTunBeforeStop: false)
-            let settingsOverlay = self.overlayApplyingPendingCoreFeatureRecovery(currentEditableSettingsSnapshot())
             self.isConfiguringConnectionTarget = true
             self.lifecycle.phase = .connecting
             self.apiStatus = .unknown
@@ -205,9 +191,7 @@ extension AppViewModel {
             self.rememberAppliedProviderConfig(url: url, data: baseline)
             await self.completeCoreBootstrap(
                 configPath: configPath,
-                settingsOverlay: settingsOverlay,
                 options: CoreBootstrapOptions(
-                    overlaySyncingKey: "restart-overlay",
                     providerTrigger: trigger,
                     refreshProxyGroupsAfterBootstrap: true,
                     refreshSystemProxyBeforeOverlay: false,
@@ -222,7 +206,6 @@ extension AppViewModel {
             } else {
                 self.resetStoppedRuntime(failed: true)
             }
-            preserveLocalSettingsOnNextSync = false
             let message = tr("log.restart.failed", self.coreErrorMessage(error))
             if !self.processManager.isRunning, let onStoppedFailure {
                 self.appendLog(level: "error", message: message)
@@ -303,7 +286,6 @@ extension AppViewModel {
         self.shouldResumeCoreAfterNetworkRecovery = false
         self.stopNetworkReachabilityMonitoring()
         self.stopConfigDirectoryMonitoring()
-        self.cancelDeferredEditableSettingsOverlaySync()
         self.cancelProviderRefresh(reason: "quit requested")
         self.invalidateControllerSession()
         self.cancelPolling()
@@ -393,7 +375,6 @@ extension AppViewModel {
 
     private func completeCoreBootstrap(
         configPath: String,
-        settingsOverlay: EditableSettingsSnapshot,
         options: CoreBootstrapOptions) async
     {
         let session = self.controllerSessionID
@@ -407,17 +388,24 @@ extension AppViewModel {
         await refreshFromAPI(includeSlowCalls: true)
 
         guard active() else { return }
-        await self.syncEditableSettingsOverlayForCoreBootstrap(
-            settingsOverlay,
-            syncingKey: options.overlaySyncingKey)
+        // A selected profile must never inherit a pending TUN request from another file.
+        let data = appliedProviderConfig?.data ?? Data()
+        let requested = await Task.detached(priority: .utility) {
+            NativeCoreSettingsService.tunPreferences(in: data).enabled
+        }.value
         guard active() else { return }
+        if var recovery = pendingCoreFeatureRecoveryState, !requested || !isTunEnabled {
+            recovery = CoreFeatureRecoveryState(systemProxyEnabled: recovery.systemProxyEnabled, tunEnabled: false)
+            pendingCoreFeatureRecoveryState = recovery.shouldRecoverAnyFeature ? recovery : nil
+        }
+        if requested && !isTunEnabled {
+            appendLog(level: "warning", message: tr("log.tun.profile_not_active"))
+        }
         await validateTunPermissionsOnStartup()
         guard active() else { return }
-        await ensureTunStackOnStartupIfNeeded()
-        guard active() else { return }
-        await self.verifyTunAfterOverlayIfNeeded(overlay: settingsOverlay)
-        guard active() else { return }
-        enqueueProviderRefresh(trigger: options.providerTrigger)
+        if activeMenuTab != .proxy && activeMenuTab != .rules {
+            enqueueProviderRefresh(trigger: options.providerTrigger)
+        }
 
         if options.refreshProxyGroupsAfterBootstrap {
             await self.refreshProxyGroupsAfterRestart()
@@ -434,20 +422,13 @@ extension AppViewModel {
         guard active() else { return }
         enforceNetworkManagedCorePolicyIfNeeded()
 
-        if options.autoTestGroupLatencies {
+        if options.autoTestGroupLatencies, isPanelPresented, activeMenuTab == .proxy,
+           proxyGroups.contains(where: { $0.all.contains(where: { $0 != "DIRECT" && $0 != "REJECT" }) }) {
             Task { [weak self] in
                 guard let self, self.isCurrentControllerSession(session) else { return }
                 await self.refreshAllGroupLatencies()
             }
         }
-    }
-
-    private func overlayApplyingPendingCoreFeatureRecovery(_ overlay: EditableSettingsSnapshot)
-        -> EditableSettingsSnapshot
-    {
-        guard let recovery = self.pendingCoreFeatureRecoveryState else { return overlay }
-        guard recovery.tunEnabled else { return overlay }
-        return overlay.withTunEnabled(true)
     }
 
     private func currentCoreFeatureRecoverySnapshot() -> CoreFeatureRecoveryState {

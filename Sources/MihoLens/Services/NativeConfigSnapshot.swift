@@ -8,6 +8,8 @@ struct NativeConfigSnapshot: Sendable {
     let data: Data
     let rules: Result<NativeRuleDocument, Error>
     let providers: Result<NativeProxyProviderDocument, Error>
+    let settings: EditableSettingsSnapshot
+    let tunStack: String?
     let dns: NativeDNSSnapshot
     let sniffer: NativeSnifferSnapshot?
     let healthchecks: [String: ProxyHealthcheckSettings]
@@ -19,6 +21,8 @@ struct NativeConfigSnapshot: Sendable {
         self.data = data
         rules = Result { try service.read(configURL: url, data: data, root: root, dictionary: dictionary) }
         providers = Result { try NativeProxyProviderService().read(configURL: url, data: data, root: root) }
+        settings = NativeCoreSettingsService.fileSettings(dictionary)
+        tunStack = (dictionary["tun"] as? [String: Any])?["stack"] as? String
         dns = NativeDNSSettingsService().snapshot(configURL: url, content: data, root: root)
         sniffer = try? NativeSnifferSettingsService().snapshot(configURL: url, bytes: data, root: dictionary)
         healthchecks = ProxyHealthcheckSettings.read(root: dictionary)

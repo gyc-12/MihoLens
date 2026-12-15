@@ -56,7 +56,8 @@ enum SystemTabViewModel {
     }
 
     static func feedbackState(session: AppViewModel) -> SystemFeedbackState? {
-        if let error = session.settingsErrorMessage.trimmedNonEmpty {
+        // The last-listener warning belongs beside the edited ports, not above the fold.
+        if session.settingsFailure != .lastProxyPort, let error = session.settingsErrorMessage.trimmedNonEmpty {
             return SystemFeedbackState(
                 message: error,
                 kind: .error,

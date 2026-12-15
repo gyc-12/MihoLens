@@ -2,7 +2,9 @@
 
 ## v0.1.0
 
-> MihoLens 首个版本系列，当前为 Beta 预览。应用独立安装，首次使用请导入 mihomo 配置或订阅。
+> MihoLens 首个正式版，支持 macOS 13 及以上。首次使用请导入 mihomo 配置或订阅。已安装 MihoLens 0.1.0-beta.1 的用户可在应用内检查更新。
+
+首次安装推荐选择内置核心版。安装包使用临时签名，未经 Apple 公证。请从[发布页](https://github.com/gyc-12/MihoLens/releases/tag/v0.1.0)下载对应的 DMG 和 `.sha256` 文件，放在同一目录后执行 `shasum -a 256 -c 文件名.dmg.sha256`，确认校验通过再安装。
 
 **新增功能**
 

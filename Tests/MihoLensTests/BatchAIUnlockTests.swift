@@ -414,6 +414,45 @@ struct BatchAIUnlockTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func realCoreBatchStopsOnlyForStalledProgressOrCancellation() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("miholens-batch-timeout-\(UUID())")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let data = Data("proxies:\n  - { name: Stub, type: direct }\nrules:\n  - MATCH,DIRECT\n".utf8)
+        let probe = BatchAIUnlockProbe(binary: binary, home: home, inactivityTimeout: .milliseconds(650))
+        let started = ContinuousClock.now
+        await #expect(throws: BatchAIUnlockError.probeStalled) {
+            try await probe.run(configData: data, nodes: ["Stub"], target: .googleLocation, fetch: { _, _ in
+                try await Task.sleep(for: .seconds(6))
+                throw URLError(.timedOut)
+            }, onEvent: { _ in })
+        }
+        #expect(ContinuousClock.now - started < .seconds(5))
+
+        // Total time exceeds the idle limit; each result independently advances the deadline.
+        let progressStarted = ContinuousClock.now
+        try await probe.run(configData: data, nodes: Array(repeating: "Stub", count: 4),
+                            target: .googleLocation, concurrency: 1, fetch: { _, _ in
+            try await Task.sleep(for: .milliseconds(225))
+            throw URLError(.timedOut)
+        }, onEvent: { _ in })
+        #expect(ContinuousClock.now - progressStarted > .milliseconds(650))
+
+        let (events, stream) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            defer { stream.finish() }
+            try await probe.run(configData: data, nodes: ["Stub"], target: .googleLocation, fetch: { _, _ in
+                stream.yield()
+                try await Task.sleep(for: .seconds(6))
+                throw URLError(.timedOut)
+            }, onEvent: { _ in })
+        }
+        for await _ in events { task.cancel(); break }
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
     func realCoreBatchProbeStreamsPerNodeResultsAndCleansUp() async throws {
         let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
         let home = FileManager.default.temporaryDirectory

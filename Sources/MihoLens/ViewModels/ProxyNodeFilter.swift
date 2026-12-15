@@ -1,6 +1,6 @@
 import Foundation
 
-struct ProxyNodeFilter {
+struct ProxyNodeFilter: Hashable {
     struct Sections {
         var visible: [String] = []
         var folded: [String] = []
@@ -70,6 +70,39 @@ struct ProxyNodeFilter {
         }
         let selection = self.selectedProtocol.flatMap { protocols.count >= 2 && seen.contains($0) ? $0 : nil }
         return Result(sections: selection == nil ? all : selected, protocols: protocols, selectedProtocol: selection)
+    }
+}
+
+/// Leaving a row cancels only its own pending expansion. A delayed collapse
+/// must survive travel across the gap until the secondary column takes over.
+@MainActor
+final class SubgroupHoverIntent {
+    private var pendingOpen: String?
+    private(set) var task: Task<Void, Never>?
+
+    func update(node: String, nested: Bool, hovering: Bool, expanded: String?,
+                apply: @escaping @MainActor (String?) -> Void) {
+        guard hovering else {
+            if pendingOpen == node { cancel() }
+            return
+        }
+        cancel()
+        let next = nested ? node : nil
+        guard next != expanded else { return }
+        pendingOpen = next
+        task = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(nested ? 180 : 220)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.pendingOpen = nil
+            self.task = nil
+            apply(next)
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        pendingOpen = nil
     }
 }
 

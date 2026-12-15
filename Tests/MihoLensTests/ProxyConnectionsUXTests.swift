@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import os
+import SwiftUI
 import Testing
 
 @testable import MihoLens
@@ -100,6 +101,261 @@ struct ProxyConnectionsUXTests {
         model.statusBarDisplayMode = .iconOnly
         model.trafficStatisticsEnabled = false
         return environment
+    }
+
+    @Test(arguments: [false, true])
+    func coreFlagSaveRollsBackOnRejectedOrIgnoredPatch(rejected: Bool) async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("ipv6: false # preserve\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        TestController.reply(.http(200, Data(#"{"ipv6":false}"#.utf8)), to: "GET /configs")
+        TestController.reply(.http(rejected ? 500 : 204), to: "PATCH /configs")
+        await model.applyEditableCoreSetting(.ipv6, to: true)
+        #expect(TestController.calls.contains("PATCH /configs"))
+        #expect(model.settingsErrorMessage != nil && model.settingsSavedMessage == nil)
+        #expect(try Data(contentsOf: env.config) == original)
+        #expect(model.appliedProviderConfig?.data == original)
+        #expect(!model.settingsIPv6 && !model.isQuickRuleSaving && !model.isCoreSettingSyncing)
+    }
+
+    @Test func coreFlagRollsBackRuntimeAndFileAfterAnUnconfirmedSuccessfulPatch() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("ipv6: false\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        let before = Data(#"{"ipv6":false}"#.utf8)
+        let after = Data(#"{"ipv6":true}"#.utf8)
+        TestController.reply(.http(200, before), to: "GET /configs")
+        TestController.reply(.afterTargetChange(Data()) {
+            // PATCH succeeded but the first read-back did not include the requested key.
+            TestController.reply(.afterTargetChange(Data("{}".utf8)) {
+                TestController.reply(.http(200, after), to: "GET /configs")
+                TestController.reply(.afterTargetChange(Data()) {
+                    TestController.reply(.http(200, before), to: "GET /configs")
+                }, to: "PATCH /configs")
+            }, to: "GET /configs")
+        }, to: "PATCH /configs")
+        await model.applyEditableCoreSetting(.ipv6, to: true)
+        #expect(TestController.calls.filter { $0 == "PATCH /configs" }.count == 2)
+        #expect(try Data(contentsOf: env.config) == original)
+        #expect(model.settingsErrorMessage != nil && model.settingsSavedMessage == nil)
+        #expect(model.lastSyncedEditableSettings?.ipv6 == false && !model.settingsIPv6)
+    }
+
+    @Test func coreFlagSaveRefusesStaleLocalConfigAndNeverWritesRemoteSettingsLocally() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.rememberAppliedProviderConfig(url: env.config, data: try Data(contentsOf: env.config))
+        let external = Data("allow-lan: false\nrules: ['MATCH,DIRECT']\n".utf8)
+        try external.write(to: env.config)
+        await model.applyEditableCoreSetting(.allowLan, to: true)
+        #expect(model.settingsErrorMessage != nil && !TestController.calls.contains("PATCH /configs"))
+        #expect(try Data(contentsOf: env.config) == external)
+        let machine = RemoteMachine(name: "Remote", host: "remote.invalid")
+        model.remoteMachineStore.addMachine(machine)
+        TestController.reply(.http(200, Data(#"{"allow-lan":false}"#.utf8)), to: "GET /configs")
+        await model.switchToMachineTarget(.remote(machine))
+        try #require(model.isRemoteTarget && model.canEditCoreFlags)
+        await model.applyEditableCoreSetting(.allowLan, to: true)
+        let patches = TestController.state.withLock { $0.requests.filter { $0.httpMethod == "PATCH" } }
+        #expect(patches.count == 1 && patches.first?.url?.host == machine.host)
+        #expect(try Data(contentsOf: env.config) == external)
+    }
+
+    @Test func manualProfileReplacementUsesNativeBooleansAndPortsWithoutStartingTun() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let old = try Data(contentsOf: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: old)
+        let runtime = Data(#"{"allow-lan":true,"ipv6":false,"tcp-concurrent":false,"mixed-port":8123,"tun":{"enable":false}}"#.utf8)
+        TestController.reply(.http(200, runtime), to: "GET /configs")
+        let incoming = Data("allow-lan: false\nipv6: true\ntcp-concurrent: true\nmixed-port: 1111\ntun: {enable: true}\nrules: ['MATCH,DIRECT']\n".utf8)
+        let result = try await model.importLocalConfig(incoming, named: env.config.lastPathComponent) { _, _, _ in .replace }
+        #expect(result?.result == .applied)
+        #expect(try Data(contentsOf: env.config) == incoming)
+        let calls = TestController.state.withLock { $0.requests.filter { $0.httpMethod == "PUT" && $0.url?.path == "/configs" } }
+        #expect(calls.count == 1)
+    }
+
+    @Test func nativePortDraftSurvivesHiddenPanelAndAnUnrelatedLogLevelEdit() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let data = Data("mixed-port: 7890 # primary\nlog-level: info\nrules: ['MATCH,DIRECT']\n".utf8)
+        try data.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: data)
+        let before = Data(#"{"mixed-port":7890,"log-level":"info"}"#.utf8)
+        let edited = Data(#"{"mixed-port":7890,"log-level":"warning"}"#.utf8)
+        let after = Data(#"{"mixed-port":8888,"log-level":"warning"}"#.utf8)
+        TestController.reply(.http(200, before), to: "GET /configs")
+        _ = try await model.fetchRuntimeConfigSnapshot()
+        model.isPanelPresented = true
+        model.settingsMixedPort = "8888"
+        model.scheduleProxyPortsAutoSaveIfNeeded()
+        let draft = try #require(model.controllerSession.proxyPortsAutoSaveTask)
+        model.setPanelVisibility(false)
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, edited), to: "GET /configs")
+            TestController.reply(.afterTargetChange(Data()) {
+                TestController.reply(.http(200, after), to: "GET /configs")
+            }, to: "PATCH /configs")
+        }, to: "PATCH /configs")
+        await model.applyEditableCoreSetting(.logLevel, to: "warning")
+        await draft.value
+        #expect(!draft.isCancelled)
+        #expect(model.settingsLogLevel == "warning" && model.settingsMixedPort == "8888")
+        #expect(TestController.calls.filter { $0 == "PATCH /configs" }.count == 2)
+        let updated = try String(contentsOf: env.config, encoding: .utf8)
+        #expect(updated == "mixed-port: 8888 # primary\nlog-level: warning\nrules: ['MATCH,DIRECT']\n")
+    }
+
+    @Test func nativeModeSubscriptionSyncRejectsSilentCaptureAndLANChanges() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("allow-lan: false\ntun: {enable: false}\nmode: rule\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        for changed in ["allow-lan: true", "tun: {enable: true}"] {
+            let incoming = Data((changed + "\nrules: ['MATCH,DIRECT']\n").utf8)
+            do {
+                _ = try await model.replaceNativeConfig(at: env.config, fromSubscription: true) { incoming }
+                Issue.record("Unexpected activation")
+            } catch NativeCoreSettingsService.Failure.networkReview {}
+            #expect(try Data(contentsOf: env.config) == original)
+            #expect(TestController.calls.isEmpty)
+        }
+        let before = Data("allow-lan: true\nbind-address: '127.0.0.1'\nmixed-port: 7890".utf8)
+        let widened = Data("allow-lan: true\nbind-address: '*'\nmixed-port: 7890".utf8)
+        #expect(throws: (any Error).self) {
+            try NativeCoreSettingsService.validateSubscriptionChange(from: before, to: widened)
+        }
+        let new = Data("mode: direct\nlog-level: warning\nmixed-port: 8888\nrules: ['MATCH,DIRECT']\n".utf8)
+        TestController.reply(.http(200, Data(#"{"mode":"rule","mixed-port":7890}"#.utf8)), to: "GET /configs")
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, Data(#"{"mode":"direct","log-level":"warning","mixed-port":8888}"#.utf8)), to: "GET /configs")
+        }, to: "PUT /configs")
+        let result = try await model.replaceNativeConfig(at: env.config, fromSubscription: true) { new }
+        #expect(result == .applied && model.currentMode == .direct)
+        #expect(model.settingsLogLevel == "warning" && model.settingsMixedPort == "8888")
+        #expect(try Data(contentsOf: env.config) == new)
+    }
+
+    @Test func nativeModeRejectionKeepsFileAndConnectionsAndAllowsNextAttempt() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("mode: rule # comment\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        TestController.reply(.http(200, Data(#"{"mode":"rule"}"#.utf8)), to: "GET /configs")
+        TestController.reply(.http(204), to: "PATCH /configs")
+        await model.switchMode(to: .global)
+        #expect(model.currentMode == .rule && model.settingsErrorMessage != nil)
+        #expect(!TestController.calls.contains("DELETE /connections"))
+        #expect(try Data(contentsOf: env.config) == original)
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, Data(#"{"mode":"global"}"#.utf8)), to: "GET /configs")
+        }, to: "PATCH /configs")
+        await model.switchMode(to: .global)
+        #expect(model.currentMode == .global && model.settingsErrorMessage == nil)
+        #expect(TestController.calls.last == "DELETE /connections")
+        #expect(try String(contentsOf: env.config, encoding: .utf8).hasPrefix("mode: global # comment"))
+    }
+
+    @Test func nativeTunCancellationDoesNotWriteOrTouchAnUnrestartedProcess() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("tun: {enable: false, stack: mixed}\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        let baseline = try #require(model.appliedProviderConfig)
+        var prompts = 0, restarts = 0
+        for newlyGranted in [true, false] {
+            let ready = try await model.confirmTunRestartIfNeeded(granted: newlyGranted, baseline: baseline,
+                confirm: { prompts += 1; return false }, restart: { restarts += 1 })
+            #expect(!ready)
+        }
+        #expect(prompts == 2 && restarts == 0 && TestController.calls.isEmpty)
+        do {
+            _ = try await model.confirmTunRestartIfNeeded(granted: false, baseline: baseline,
+                confirm: { true }, restart: { restarts += 1 })
+            Issue.record("The original process is still running; TUN should not apply")
+        } catch QuickRuleError.contextChanged {}
+        #expect(restarts == 1 && TestController.calls.isEmpty)
+        #expect(try Data(contentsOf: env.config) == original)
+    }
+
+    @Test func nativeTunDisableWritesNestedValueOnlyAfterVerification() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("tun: {enable: true, stack: mixed, mtu: 1400}\nrules: ['MATCH,DIRECT']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        let before = Data(#"{"tun":{"enable":true,"stack":"Mixed"}}"#.utf8)
+        let after = Data(#"{"tun":{"enable":false,"stack":"Mixed"}}"#.utf8)
+        TestController.reply(.http(200, before), to: "GET /configs")
+        _ = try await model.fetchRuntimeConfigSnapshot()
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, after), to: "GET /configs")
+        }, to: "PATCH /configs")
+        await model.toggleTunMode(false)
+        #expect(!model.isTunEnabled && model.settingsErrorMessage == nil)
+        #expect(try String(contentsOf: env.config, encoding: .utf8).hasPrefix("tun: {enable: false, stack: mixed, mtu: 1400}"))
+    }
+
+    @Test func startupIsReadOnlyAndFailedProviderListsAreNotReportedAsSuccess() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        for code in [200, 503] {
+            let response = Data(#"{"providers":{"a":{"vehicleType":"HTTP"},"b":{"vehicleType":"File"}}}"#.utf8)
+            TestController.reply(.http(code, response), to: "GET /providers/proxies")
+            TestController.reply(.http(code, response), to: "GET /providers/rules")
+            model.enqueueProviderRefresh(trigger: .restart)
+            await model.controllerSession.providerRefreshTask?.value
+            #expect(model.providerRefreshStatus.phase == (code == 200 ? .succeeded : .failed))
+            #expect(!TestController.calls.contains(where: { $0.hasPrefix("PUT ") }))
+        }
+        TestController.reply(.http(200, Data(#"{"providers":{"a":{}}}"#.utf8)), to: "GET /providers/rules")
+        TestController.reply(.http(200, Data(#"{"rules":[]}"#.utf8)), to: "GET /rules")
+        await model.refreshRuleProviders()
+        let manual = TestController.state.withLock { $0.requests.filter { $0.httpMethod == "PUT" } }
+        #expect(manual.count == 1 && manual.first?.timeoutInterval == 60)
+    }
+
+    @Test func diagnosticsRefreshResolvesProviderOnlyNodeAndTreatsStaleTargetsSeparately() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let summary = Data(#"{"providers":{"unique":{"vehicleType":"HTTP","proxies":[{"name":"old"}]}}}"#.utf8)
+        model.proxyProvidersDetail = try JSONDecoder().decode(ProviderSummary.self, from: summary).providers
+        TestController.reply(.http(404), to: "GET /proxies/old/delay")
+        TestController.reply(.http(200, Data(#"{"delay":42}"#.utf8)), to: "GET /providers/proxies/unique/old/healthcheck")
+        await model.refreshProxyLatency(group: "Work", node: "old")
+        #expect(TestController.calls.contains("GET /providers/proxies/unique/old/healthcheck"))
+        #expect(model.proxyLatencyHistory["old"]?.last?.delay == 42 && model.apiStatus == .healthy)
+        TestController.reply(.http(404), to: "GET /group/Work/delay")
+        await model.refreshGroupLatency(ProxyGroup(name: "Work", all: ["old"]))
+        #expect(TestController.calls.contains("GET /proxies"))
+        #expect(model.apiStatus == .healthy && model.errorLogs.contains { $0.level == "warning" })
+        model.configureStreamCoordinator()
+        model.coreActionState = .stopping
+        let count = model.errorLogs.count
+        model.streamCoordinator.onDisconnect("traffic", "planned", true)
+        #expect(model.errorLogs.count == count)
+        model.coreActionState = .idle
+        model.streamCoordinator.onDisconnect("traffic", "unexpected", true)
+        #expect(model.errorLogs.first?.level == "error" && model.errorLogs.first?.message.contains("unexpected") == true)
     }
 
     private func waitForHeldRequest() async throws {
@@ -213,7 +469,7 @@ struct ProxyConnectionsUXTests {
         let providers = Data(#"{"providers":{"a":{},"b":{}}}"#.utf8)
         TestController.reply(.http(200, providers), to: "GET /providers/proxies")
         TestController.reply(.http(200, providers), to: "GET /providers/rules")
-        let first = rulesOnly ? "PUT /providers/rules/a" : "PUT /providers/proxies/a"
+        let first = rulesOnly ? "PUT /providers/rules/a" : "GET /providers/proxies"
         TestController.reply(.hold, to: first)
         let refresh: Task<Void, Never>
         if rulesOnly {
@@ -227,7 +483,7 @@ struct ProxyConnectionsUXTests {
         TestController.releaseHeldRequest()
         await refresh.value
         #expect(model.isRemoteTarget && model.controllerSession.providerRefreshTask == nil && !model.isRuleProvidersRefreshing)
-        #expect(TestController.calls.filter { $0.hasPrefix("PUT") } == [first])
+        #expect(TestController.calls.filter { $0.hasPrefix("PUT") } == (rulesOnly ? [first] : []))
         let remote = TestController.state.withLock { $0.requests.filter { $0.url?.host == machine.host } }
         #expect(!remote.isEmpty && remote.allSatisfy { $0.httpMethod == "GET" && $0.url?.path.hasPrefix("/providers") == false })
     }
@@ -237,7 +493,9 @@ struct ProxyConnectionsUXTests {
         let env = try environment(core: RuleTestCore())
         let model = env.model
         defer { model.cancelOwnedTasks(); env.clean() }
-        model.settingsMixedPort = "8123"
+        let source = try String(contentsOf: env.config, encoding: .utf8)
+        try Data(("mixed-port: 8123\n" + source).utf8).write(to: env.config)
+        model.refreshNativeRuleDocument()
         let local = model.currentEditableSettingsSnapshot()
         if persisted { model.persistEditableSettingsSnapshot() }
         let machine = RemoteMachine(name: "Remote", host: "remote.invalid", secret: "remote-only")
@@ -252,7 +510,7 @@ struct ProxyConnectionsUXTests {
         #expect(model.statusText == "Stopped" && model.apiStatus == .unknown)
         #expect(model.currentEditableSettingsSnapshot() == local && model.mixedPort == 0)
         #expect(model.loadPersistedEditableSettingsSnapshot() == (persisted ? local : nil))
-        #expect(model.lastSyncedEditableSettings == nil && model.pendingAppLaunchOverlaySettings == nil)
+        #expect(model.lastSyncedEditableSettings == nil)
         #expect(model.displayedRuleItems.count == 3 && model.acquisition.mediumFrequencyTask == nil)
         model.scheduleProxyPortsAutoSaveIfNeeded()
         #expect(!model.canEditControllerSettings && model.controllerSession.proxyPortsAutoSaveTask == nil)
@@ -358,6 +616,9 @@ struct ProxyConnectionsUXTests {
         let machine = RemoteMachine(name: "Remote", host: "remote.invalid")
         model.remoteMachineStore.addMachine(machine)
         TestController.reply(.hold, to: "PATCH /configs")
+        let origin = RemoteMachine(name: "Origin", host: "origin.invalid")
+        model.remoteMachineStore.addMachine(origin)
+        model.remoteMachineStore.selectTarget(.remote(origin))
         let change = Task { await model.switchMode(to: .global) }
         try await waitForHeldRequest()
         await model.switchToMachineTarget(.remote(machine))
@@ -382,7 +643,7 @@ struct ProxyConnectionsUXTests {
         await model.switchToMachineTarget(.local)
         let logs = model.errorLogs
         TestController.releaseHeldRequest()
-        await close.value
+        #expect(await close.value == false)
         #expect(model.webSocketTask(for: .connections) == nil && model.errorLogs == logs)
     }
 
@@ -416,24 +677,13 @@ struct ProxyConnectionsUXTests {
         defer { model.cancelOwnedTasks(); env.clean() }
         let machine = RemoteMachine(name: "New", host: "new.invalid")
         model.remoteMachineStore.addMachine(machine)
-        let snapshot = model.currentEditableSettingsSnapshot()
-        model.pendingAppLaunchOverlaySettings = snapshot
         model.controllerSession.startupRefreshTask = Task { try? await Task.sleep(for: .seconds(5)) }
         let startup = try #require(model.controllerSession.startupRefreshTask)
-        model.deferredEditableSettingsOverlay = (snapshot, "test-overlay")
-        TestController.reply(.hold, to: "GET /version")
-        model.scheduleDeferredEditableSettingsOverlaySync()
-        let overlay = try #require(model.controllerSession.deferredEditableSettingsOverlayTask)
-        try await waitForHeldRequest()
-        TestController.reply(.http(200, Data(#"{"version":"new"}"#.utf8)), to: "GET /version")
         model.scheduleProxyPortsAutoSaveIfNeeded()
         let ports = try #require(model.controllerSession.proxyPortsAutoSaveTask)
         await model.switchToMachineTarget(.remote(machine))
-        TestController.releaseHeldRequest()
-        await overlay.value
         await ports.value
-        #expect(model.isRemoteTarget && startup.isCancelled && overlay.isCancelled && ports.isCancelled)
-        #expect(model.pendingAppLaunchOverlaySettings == nil && model.deferredEditableSettingsOverlay == nil)
+        #expect(model.isRemoteTarget && startup.isCancelled && ports.isCancelled)
         #expect(!TestController.calls.contains("PATCH /configs"))
     }
 
@@ -772,6 +1022,9 @@ struct ProxyConnectionsUXTests {
         defer { env.clean() }
         let model = env.model
         model.currentMode = .rule
+        let origin = RemoteMachine(name: "Origin", host: "origin.invalid")
+        model.remoteMachineStore.addMachine(origin)
+        model.remoteMachineStore.selectTarget(.remote(origin))
         TestController.reply(.http(503), to: "DELETE /connections")
         await model.switchMode(to: .global)
         await model.switchMode(to: .global)
@@ -1261,6 +1514,49 @@ extension ProxyConnectionsUXTests {
         #expect(!model.isQuickRuleSaving)
     }
 
+    @Test func customRuleDeletionRejectedReloadRestoresFileAndRuntime() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { TestController.releaseHeldRequest(); model.cancelOwnedTasks(); env.clean() }
+        let original = Data("rules:\n  - MATCH,DIRECT # miholens:custom\n".utf8)
+        try original.write(to: env.config)
+        model.defaults.set(env.config.path, forKey: model.lastSuccessfulConfigPathKey)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        model.refreshNativeRuleDocument()
+        let entry = try #require(model.nativeRuleDocument?.entries.first)
+        let revision = model.nativeRuleDocumentRevision
+        TestController.reply(.http(200, Data(#"{"rules":[{"type":"Match","payload":"","proxy":"DIRECT"}]}"#.utf8)), to: "GET /rules")
+        TestController.reply(.hold, to: "PUT /configs")
+        let task = Task { try await model.deleteNativeRule(entry, revision: revision) { _, _ in true } }
+        try await waitForHeldRequest()
+        #expect(try Data(contentsOf: env.config) == Data("rules: []\n".utf8))
+        #expect(!model.canEditQuickRules && !model.canChangeMachineTarget)
+        TestController.reply(.http(204), to: "PUT /configs")
+        TestController.releaseHeldRequest(status: 500)
+        await #expect(throws: APIError.self) { try await task.value }
+        #expect(TestController.calls.filter { $0 == "PUT /configs" }.count == 2)
+        #expect(try Data(contentsOf: env.config) == original)
+        #expect(model.appliedProviderConfig?.data == original && model.nativeRuleDocument?.entries == [entry])
+        #expect(!model.isQuickRuleSaving && model.nativeRuleSavingIndex == nil && model.nativeRuleSaveNotice == nil)
+    }
+
+    @Test func customRuleDeletionDoesNotActivateUnrelatedUnappliedChanges() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let applied = Data("ipv6: true\nrules:\n  - MATCH,DIRECT # miholens:custom\n".utf8)
+        let changed = Data("ipv6: false\nrules:\n  - MATCH,DIRECT # miholens:custom\n".utf8)
+        try changed.write(to: env.config)
+        model.defaults.set(env.config.path, forKey: model.lastSuccessfulConfigPathKey)
+        model.rememberAppliedProviderConfig(url: env.config, data: applied)
+        model.refreshNativeRuleDocument()
+        let entry = try #require(model.nativeRuleDocument?.entries.first)
+        let saved = try await model.deleteNativeRule(entry, revision: model.nativeRuleDocumentRevision) { _, _ in true }
+        #expect(saved?.applied == false && TestController.calls.isEmpty)
+        #expect(try Data(contentsOf: env.config) == Data("ipv6: false\nrules: []\n".utf8))
+        #expect(model.appliedProviderConfig?.data == applied)
+    }
+
     @Test func activeReplacementRollsBackRejectedReloadAndKeepsBackup() async throws {
         let env = try environment()
         let model = env.model
@@ -1548,5 +1844,389 @@ extension ProxyConnectionsUXTests {
         #expect(core.validations.withLock { $0.count } == 2)
         #expect(plan.files.allSatisfy { !FileManager.default.fileExists(atPath: $0.url.path) })
         #expect(TestController.calls.isEmpty && !model.isQuickRuleSaving)
+    }
+}
+
+extension ProxyConnectionsUXTests {
+    @Test func dailyClearingLastPortDoesNotStrandManagedProxy() async throws {
+        let proxy = SimulatedProxy()
+        let env = try environment(systemProxy: proxy)
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let data = Data("mixed-port: 7890\nport: 0\nsocks-port: 0\nrules: ['MATCH,DIRECT']\n".utf8)
+        try data.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: data)
+        let old = Data(#"{"mixed-port":7890,"port":0,"socks-port":0,"mode":"rule","log-level":"info"}"#.utf8)
+        let changed = Data(#"{"mixed-port":0,"port":0,"socks-port":0,"mode":"rule","log-level":"info"}"#.utf8)
+        TestController.reply(.http(200, old), to: "GET /configs")
+        _ = try await model.fetchRuntimeConfigSnapshot()
+        let ports = AppViewModel.resolveSystemProxyPorts(mixedPort: 7890, httpPort: nil, socksPort: nil)
+        try await model.enableManagedSystemProxy(host: "127.0.0.1", ports: ports)
+        try #require(model.isSystemProxyEnabled && proxy.snapshot.current == ports)
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, changed), to: "GET /configs")
+        }, to: "PATCH /configs")
+        model.settingsMixedPort = ProxyPortsPresentation.storedText("")
+        model.scheduleProxyPortsAutoSaveIfNeeded()
+        let pending = try #require(model.controllerSession.proxyPortsAutoSaveTask)
+        await pending.value
+        #expect(try Data(contentsOf: env.config) == data)
+        #expect(model.mixedPort == 7890 && model.settingsMixedPort == "7890")
+        #expect(model.isSystemProxyEnabled && proxy.snapshot.current == ports)
+        #expect(model.settingsFailure == .lastProxyPort)
+        #expect(model.settingsErrorMessage == model.tr("app.settings.error.last_proxy_port"))
+        #expect(model.settingsSavedMessage == nil)
+        #expect(SystemTabViewModel.feedbackState(session: model) == nil)
+        model.uiLanguage = .en
+        #expect(model.settingsErrorMessage == model.tr("app.settings.error.last_proxy_port"))
+        #expect(!TestController.calls.contains("PATCH /configs"))
+
+        // An intentional replacement still works, even with the proxy enabled.
+        let backup = Data(#"{"mixed-port":0,"port":8110,"socks-port":0,"mode":"rule","log-level":"info"}"#.utf8)
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, backup), to: "GET /configs")
+        }, to: "PATCH /configs")
+        model.settingsMixedPort = "0"
+        model.settingsPort = "8110"
+        await model.applyProxyPorts()
+        let http = AppViewModel.resolveSystemProxyPorts(mixedPort: 0, httpPort: 8110, socksPort: nil)
+        let saved = try String(contentsOf: env.config, encoding: .utf8)
+        #expect(saved.contains("mixed-port: 0") && saved.contains("\nport: 8110"))
+        #expect(model.mixedPort == 0 && model.port == 8110)
+        #expect(model.settingsErrorMessage == nil && proxy.snapshot.current == http)
+    }
+
+    @Test func dailyLastPortCheckIsScopedToTheManagedMachine() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let localFile = try Data(contentsOf: env.config)
+        let ports = SystemProxyPorts.resolve(mixedPort: nil, httpPort: nil, socksPort: 1080)
+        try await model.enableManagedSystemProxy(host: "127.0.0.1", ports: ports)
+        let remote = RemoteMachine(name: "Test", host: "remote.invalid")
+        model.remoteMachineStore.addMachine(remote)
+        model.remoteMachineStore.selectTarget(.remote(remote))
+        model.controller = remote.controllerAddress
+        model.ensureAPIClient()
+        #expect(!model.requiresSystemProxyListener)
+        try await model.enableManagedSystemProxy(host: remote.host, ports: ports)
+        let data = Data(#"{"mixed-port":0,"port":0,"socks-port":1080,"mode":"rule","log-level":"info"}"#.utf8)
+        TestController.reply(.http(200, data), to: "GET /configs")
+        _ = try await model.fetchRuntimeConfigSnapshot()
+        try #require(model.requiresSystemProxyListener && model.canEditCoreFlags)
+        model.settingsSocksPort = "0"
+        await model.applyProxyPorts()
+        #expect(model.settingsFailure == .lastProxyPort && model.settingsSocksPort == "1080")
+        #expect(!TestController.calls.contains("PATCH /configs"))
+        #expect(try Data(contentsOf: env.config) == localFile)
+        let managed = try #require(model.managedProxyTarget)
+        try await model.clearManagedSystemProxy(managed)
+        #expect(model.settingsFailure == nil)
+    }
+
+    @Test func dailyNoProxyAllowsDisablingLastPortButLiveReloadRequiresAListener() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let data = Data("mixed-port: 7890\nredir-port: 8010\nrules: ['MATCH,DIRECT']\n".utf8)
+        try data.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: data)
+        let old = Data(#"{"mixed-port":7890,"redir-port":8010,"mode":"rule","log-level":"info"}"#.utf8)
+        let disabled = Data(#"{"mixed-port":0,"redir-port":8010,"mode":"rule","log-level":"info"}"#.utf8)
+        TestController.reply(.http(200, old), to: "GET /configs")
+        _ = try await model.fetchRuntimeConfigSnapshot()
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, disabled), to: "GET /configs")
+        }, to: "PATCH /configs")
+        model.settingsMixedPort = "0"
+        await model.applyProxyPorts()
+        let saved = try Data(contentsOf: env.config)
+        #expect(model.settingsErrorMessage == nil && model.mixedPort == 0)
+        #expect(String(decoding: saved, as: UTF8.self).contains("mixed-port: 0"))
+        let service = QuickRuleService(homeDirectory: env.config.deletingLastPathComponent())
+        #expect(throws: NativeCoreSettingsService.Failure.self) {
+            _ = try service.reloadPayload(saved, runtime: [:], requireProxyListener: true)
+        }
+        _ = try service.reloadPayload(data, runtime: [:], requireProxyListener: true)
+        _ = try service.reloadPayload(saved, runtime: [:])
+    }
+}
+
+extension ProxyConnectionsUXTests {
+    @Test func dailyProfileSwitchDropsStaleSettingsNotice() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let b = env.config.deletingLastPathComponent().appendingPathComponent("office.yaml")
+        let first = Data("external-controller: 127.0.0.1:1\nmixed-port: 7890\nlog-level: info\nrules: ['MATCH,DIRECT']\n".utf8)
+        let second = Data("external-controller: 127.0.0.1:1\nmixed-port: 8123\nlog-level: error\nrules: ['MATCH,DIRECT']\n".utf8)
+        try first.write(to: env.config)
+        try second.write(to: b)
+        model.reloadConfigFileList()
+        model.rememberAppliedProviderConfig(url: env.config, data: first)
+        let before = Data(#"{"mixed-port":7890,"log-level":"info","mode":"rule"}"#.utf8)
+        let after = Data(#"{"mixed-port":7890,"log-level":"warning","mode":"rule"}"#.utf8)
+        let office = Data(#"{"mixed-port":8123,"log-level":"error","mode":"rule"}"#.utf8)
+        TestController.reply(.http(200, before), to: "GET /configs")
+        _ = try await model.fetchRuntimeConfigSnapshot()
+        TestController.reply(.afterTargetChange(Data()) {
+            TestController.reply(.http(200, after), to: "GET /configs")
+        }, to: "PATCH /configs")
+        await model.applyEditableCoreSetting(.logLevel, to: "warning")
+        try #require(model.settingsSavedMessage != nil)
+        let saved = try String(contentsOf: env.config, encoding: .utf8)
+        #expect(saved.contains("log-level: warning"))
+        TestController.reply(.http(200, office), to: "GET /configs")
+        TestController.reply(.http(200, Data(#"{"providers":{}}"#.utf8)), to: "GET /providers/rules")
+        TestController.reply(.http(200, Data(#"{"rules":[]}"#.utf8)), to: "GET /rules")
+        await model.selectConfigFile(named: b.lastPathComponent)
+        try #require(model.isSelectedRoutingConfig(b))
+        #expect(model.settingsSavedMessage == nil && model.settingsErrorMessage == nil)
+        #expect(model.controllerSession.settingsFeedbackClearTask == nil)
+        #expect(model.settingsLogLevel == "error" && model.settingsMixedPort == "8123")
+        #expect(try Data(contentsOf: b) == second)
+    }
+}
+
+extension ProxyConnectionsUXTests {
+    @Test func dailySelectionKeepsUnconfirmedRowsAndReportsTrueCounts() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let rows = [connection("a"), connection("b"), connection("c")]
+        let list = ConnectionsViewModel()
+        list.togglePause(currentConnections: rows)
+        TestController.reply(.http(500), to: "DELETE /connections/a")
+        TestController.reply(.offline, to: "DELETE /connections/b")
+        await list.disconnect(.selection(["a", "b"]), using: model)
+        #expect(list.pausedTotalCount == 3)
+        let none = model.tr("log.connections.batch_result", 0, 2)
+        #expect(model.errorLogs.first?.message == none && model.errorLogs.first?.level == "error")
+        #expect(model.statusItemBanner?.primaryDetail == none)
+
+        await list.disconnect(.selection(["b", "c", "c"]), using: model)
+        await list.updateVisibleConnections(from: rows) { $0.id }.value
+        #expect(list.visibleRows.map(\.id) == ["a", "b"])
+        #expect(TestController.calls.filter { $0 == "DELETE /connections/c" }.count == 1)
+        let partial = model.tr("log.connections.batch_result", 1, 1)
+        #expect(model.errorLogs.first?.message == partial && model.statusItemBanner?.primaryDetail == partial)
+        TestController.reply(.http(204), to: "DELETE /connections/b")
+        await list.disconnect(.selection(["b"]), using: model)
+        #expect(list.pausedTotalCount == 1)
+        #expect(model.errorLogs.first?.message == model.tr("log.connections.batch_result", 1, 0))
+        #expect(model.errorLogs.first?.level == "info")
+    }
+
+    @Test func dailyPausedSingleAndAllWaitForSuccessAndDoNotChangeANewSnapshot() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let list = ConnectionsViewModel()
+        let rows = [connection("a"), connection("b")]
+        list.togglePause(currentConnections: rows)
+        TestController.reply(.http(500), to: "DELETE /connections")
+        TestController.reply(.offline, to: "DELETE /connections/a")
+        await list.disconnect(.all, using: model)
+        await list.disconnect(.one("a"), using: model)
+        #expect(list.pausedTotalCount == 2)
+
+        TestController.reply(.hold, to: "DELETE /connections/a")
+        let pending = Task { await list.disconnect(.one("a"), using: model) }
+        try await waitForHeldRequest()
+        #expect(list.pausedTotalCount == 2)
+        list.togglePause(currentConnections: [])
+        list.togglePause(currentConnections: rows)
+        TestController.releaseHeldRequest()
+        await pending.value
+        #expect(list.pausedTotalCount == 2)
+        await list.disconnect(.one("b"), using: model)
+        #expect(list.pausedTotalCount == 1)
+        TestController.reply(.http(204), to: "DELETE /connections")
+        await list.disconnect(.all, using: model)
+        #expect(list.pausedTotalCount == 0)
+    }
+}
+
+extension ProxyConnectionsUXTests {
+    @Test func dailyHoverRequiresDwellAndPreservesTheSecondaryColumnPath() async throws {
+        let intent = SubgroupHoverIntent()
+        var expanded: String?
+        func hover(_ node: String, _ hovering: Bool, nested: Bool = true) {
+            intent.update(node: node, nested: nested, hovering: hovering, expanded: expanded) { expanded = $0 }
+        }
+
+        hover("JP", true)
+        let departed = try #require(intent.task)
+        try await Task.sleep(for: .milliseconds(30))
+        hover("JP", false)
+        await departed.value
+        #expect(departed.isCancelled && expanded == nil)
+
+        hover("JP", true)
+        hover("US", true)
+        let dwell = try #require(intent.task)
+        hover("JP", false) // late mouse exit from a different row
+        await dwell.value
+        #expect(expanded == "US")
+        hover("US", false)
+        #expect(expanded == "US")
+
+        hover("direct", true, nested: false)
+        let collapse = try #require(intent.task)
+        hover("direct", false, nested: false)
+        #expect(!collapse.isCancelled)
+        intent.cancel() // pointer reached the secondary column
+        await collapse.value
+        #expect(expanded == "US")
+        hover("direct", true, nested: false)
+        await intent.task?.value
+        #expect(expanded == nil)
+    }
+}
+
+extension ProxyConnectionsUXTests {
+    // Never order the window on screen or send system events. Exercise the actual SwiftUI
+    // tree with a synthetic controller and a temporary defaults suite.
+    @MainActor
+    private final class OffscreenPanel {
+        let window: NSWindow
+        let host: NSView
+
+        init(_ content: some View, size: CGSize) {
+            let frame = NSRect(origin: .zero, size: size)
+            host = NSHostingView(rootView: content.frame(width: size.width, height: size.height, alignment: .topLeading))
+            window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.frame = frame
+        }
+
+        func close() {
+            window.contentView = nil
+            window.close()
+        }
+
+        func find<T: NSView>(_ type: T.Type, in view: NSView? = nil, matching: (T) -> Bool = { _ in true }) -> T? {
+            let parent = view ?? host
+            if let candidate = parent as? T, matching(candidate) { return candidate }
+            for child in parent.subviews {
+                if let result = find(type, in: child, matching: matching) { return result }
+            }
+            return nil
+        }
+
+        func settle() async throws -> NSScrollView {
+            for _ in 0..<4 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(65))
+            }
+            host.layoutSubtreeIfNeeded()
+            return try #require(find(NSScrollView.self) { ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 35 })
+        }
+
+        func scroll(_ view: NSScrollView, to y: CGFloat) {
+            view.contentView.scroll(to: NSPoint(x: 0, y: y))
+            view.reflectScrolledClipView(view.contentView)
+        }
+    }
+
+    @Test(arguments: [420.0, 640.0])
+    func dailyTabSwitchRemembersEachPageIndependently(height: Double) async throws {
+        _ = NSApplication.shared
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.activeMenuTab = .system
+        model.isPanelPresented = false
+        let groups = (0..<14).map { ProxyGroup(name: "Manual-\($0)", type: "Selector", now: "a", all: ["a", "b"]) }
+        let dict = Dictionary(uniqueKeysWithValues: groups.map { group in
+            (group.name, ["name": group.name, "type": "Selector", "now": "a", "all": group.all] as [String: Any])
+        })
+        let payload = try JSONSerialization.data(withJSONObject: ["proxies": dict])
+        TestController.reply(.http(200, payload), to: "GET /proxies")
+        model.proxyGroups = groups
+        let size = CGSize(width: MenuBarLayoutTokens.panelWidth, height: height)
+        let layout = PopoverLayoutModel(maxPanelHeight: size.height, preferredPanelHeight: size.height)
+        let content = MenuBarRootView()
+            .environmentObject(model).environmentObject(model.proxyStore).environmentObject(model.trafficStore)
+            .environmentObject(model.connectionsStore).environmentObject(model.logsStore).environmentObject(model.remoteMachineStore)
+            .environmentObject(layout).environment(\.proxyGroupIconCache, model.proxyGroupIconCache).defaultAppStorage(model.defaults)
+        let panel = OffscreenPanel(content, size: size)
+        defer { panel.close() }
+        let first = try await panel.settle()
+        panel.scroll(first, to: 250)
+        let system = try await panel.settle()
+        try #require(abs(system.documentVisibleRect.minY - 250) < 2)
+        model.setActiveMenuTab(.proxy)
+        let proxy = try await panel.settle()
+        #expect(abs(proxy.documentVisibleRect.minY) < 2)
+        panel.scroll(proxy, to: 180)
+        let scrolled = try await panel.settle()
+        try #require(abs(scrolled.documentVisibleRect.minY - 180) < 2)
+        model.setActiveMenuTab(.system)
+        let back = try await panel.settle()
+        #expect(abs(back.documentVisibleRect.minY - 250) < 2)
+        model.setActiveMenuTab(.proxy)
+        let again = try await panel.settle()
+        #expect(abs(again.documentVisibleRect.minY - 180) < 2)
+
+        // Unlike the static tabs, these rows load asynchronously after the tab appears.
+        guard height == 640 else { return }
+        model.errorLogs = (1...40).map { AppErrorLogEntry(source: .miholens, level: "info", message: "row \($0)") }
+        let connections = (1...40).map { connection("test-\($0)", host: "test.invalid") }
+        for tab in [RootTab.logs, .connections] {
+            model.setActiveMenuTab(tab)
+            if tab == .connections { model.connectionsStore.applySnapshot(connections) }
+            let start = try await panel.settle()
+            #expect(abs(start.documentVisibleRect.minY) < 2)
+            panel.scroll(start, to: 300)
+            let moved = try await panel.settle()
+            try #require(abs(moved.documentVisibleRect.minY - 300) < 2)
+            model.setActiveMenuTab(.system)
+            _ = try await panel.settle()
+            model.setActiveMenuTab(tab)
+            if tab == .connections { model.connectionsStore.applySnapshot(connections) }
+            let restored = try await panel.settle()
+            let restoredY = restored.documentVisibleRect.minY
+            #expect(abs(restoredY - 300) < 2, "Restore \(tab) after async rows")
+        }
+    }
+
+    @Test func dailyNodeSearchStartsAtTopAndRestoresUnfilteredScroll() async throws {
+        _ = NSApplication.shared
+        let nodes = (0..<120).map { ($0 < 60 ? "JP-" : "US-") + String($0) }
+        let content = FoldableNodesList(nodes: nodes, folded: [], timedOut: [], language: .en,
+                                        typeForNode: { _ in nil }, delayForNode: { _ in nil },
+                                        embedsScrollView: true, selectedNode: "US-110") { node in
+            Text(verbatim: node).frame(height: 28)
+        }
+        let panel = OffscreenPanel(content, size: CGSize(width: 308, height: 320))
+        defer { panel.close() }
+        let initial = try await panel.settle()
+        try #require(initial.documentVisibleRect.minY > 2000)
+        panel.scroll(initial, to: 2150)
+        let before = try await panel.settle()
+        try #require(abs(before.documentVisibleRect.minY - 2150) < 2)
+        let field = try #require(panel.find(NSTextField.self) { $0.isEditable })
+        func search(_ query: String) {
+            field.stringValue = query
+            field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        }
+
+        search("JP")
+        let jp = try await panel.settle()
+        try #require(abs((jp.documentView?.frame.height ?? 0) - 1680) < 2)
+        #expect(abs(jp.documentVisibleRect.minY) < 2)
+        panel.scroll(jp, to: 930)
+        let moved = try await panel.settle()
+        #expect(abs(moved.documentVisibleRect.minY - 930) < 2)
+        search("US")
+        let us = try await panel.settle()
+        #expect(abs(us.documentVisibleRect.minY) < 2)
+        #expect(panel.find(NSTextField.self) { $0.isEditable } === field)
+        search("")
+        let cleared = try await panel.settle()
+        #expect(abs((cleared.documentView?.frame.height ?? 0) - 3360) < 2)
+        #expect(abs(cleared.documentVisibleRect.minY - 2150) < 2)
     }
 }

@@ -149,7 +149,7 @@
 "ui.empty.logs" = "No logs";
 
 "ui.placeholder.filter_connection" = "Filter domain, IP...";
-"ui.placeholder.filter_rule" = "Filter target, type, policy...";
+"ui.placeholder.filter_rule" = "Search rule text, #, policy or source…";
 "ui.placeholder.search_logs" = "Search logs...";
 "ui.placeholder.port" = "Off";
 "ui.placeholder.system_proxy_exception" = "Host, domain, CIDR, or <local>";
@@ -248,16 +248,19 @@
 "app.primary.restart" = "Restart Core";
 "app.primary.start" = "Start Core";
 
+"app.settings.error.last_proxy_port" = "The system proxy is on. Keep a mixed, HTTP or SOCKS port enabled, or turn off the system proxy first. No changes were saved.";
 "app.settings.error.port_range" = "%@ port must be in 0~65535";
 "app.settings.saved.ports" = "Proxy ports saved";
 "app.settings.saved.ports_auto" = "Proxy ports auto-saved";
+"app.settings.saved.native_flag" = "%@ applied and saved to %@";
+"app.settings.saved.native_subscription" = "%@ saved to %@. A subscription update may overwrite it.";
+"app.settings.error.native_yaml" = "Cannot safely change this field without affecting other settings. Edit the YAML directly.";
+"app.settings.error.network_review" = "The subscription would enable TUN or change LAN listeners. The original profile is unchanged. Import under another name and review it before selecting it.";
+"app.settings.error.native_unconfirmed" = "The core did not confirm the requested value.";
 "app.settings.saved.single_key" = "%@ saved";
 "app.settings.saved.system_proxy_exceptions" = "Proxy bypass rules saved";
 "app.settings.error.invalid_log_level" = "Invalid log-level value: %@";
-"app.settings.error.overlay_invalid_log_level" = "Settings overlay failed: invalid log-level %@";
-"app.settings.error.overlay_port_range" = "Settings overlay failed: %@ port must be in 0~65535";
 "app.settings.error.save_failed" = "%@ save failed: %@";
-"app.settings.overlay_success" = "Local settings preserved and applied over current config";
 "app.launch_at_login.error.unsupported_environment" = "Launch at login can only be enabled from the packaged .app build";
 "app.launch_at_login.error.requires_approval" = "Allow MihoLens in System Settings > General > Login Items";
 "app.launch_at_login.error.register_failed" = "Failed to enable launch at login: %@";
@@ -288,7 +291,10 @@
 "app.tun.error.authorization_cancelled" = "Administrator authorization was cancelled.";
 "app.tun.error.authorization_failed" = "Failed to grant TUN permissions: %@";
 "app.tun.error.permission_verify_failed" = "TUN permissions were not applied successfully.";
-"app.tun.error.runtime_state_mismatch" = "TUN mode did not take effect after core restart.";
+"app.tun.error.runtime_state_mismatch" = "The core did not apply the requested TUN state.";
+"app.tun.restart.title" = "Restart the core to enable TUN";
+"app.tun.restart.detail" = "New permissions only take effect on a fresh core process. Restart and enable TUN now? Connections will be briefly interrupted. Cancelling leaves this change unsaved.";
+"log.tun.profile_not_active" = "The profile requests TUN but it is not active. Turn it on from the proxy tab and confirm the required permissions.";
 "app.tun.error.patch_failed" = "Failed to patch TUN runtime config: %@";
 "app.tun.mips_requires_upgrade" = "The mips stack requires mihomo core v%@ or newer. Please upgrade the core first.";
 "app.config.remote_import.prompt" = "Enter the subscription URL and file name.";
@@ -379,7 +385,6 @@
 "log.tun.disabled" = "disabled";
 "log.tun.toggle_failed" = "TUN mode toggle failed: %@";
 "log.tun.startup_disabled" = "TUN mode was disabled at startup due to missing permissions.";
-"log.tun.startup_check_failed" = "Startup TUN permission check failed: %@";
 "log.tun.permission_requesting" = "Requesting administrator permissions for TUN mode...";
 "log.tun.permission_granted" = "TUN permissions granted.";
 "log.proxy_export.copied" = "Proxy export command copied";
@@ -408,6 +413,7 @@
 "log.action_name.switch_proxy" = "Switch proxy %@ -> %@";
 "log.action_name.update_rule_provider" = "Update rule provider %@";
 "log.action_name.update_proxy_provider" = "Update proxy provider %@";
+"log.connections.batch_result" = "Closed: %d · Failed: %d";
 "log.action_name.close_all_connections" = "Close all connections";
 "log.action_name.close_connection" = "Close connection %@";
 "log.action_name.flush_fakeip_cache" = "Flush FakeIP cache";
@@ -485,7 +491,64 @@
 "ui.proxy_icon.failed" = "Could not load the group icon. Reopen the panel to retry.";
 
 /* Native rule editor */
+"ui.native_rule.add" = "New Routing Rule";
+"ui.native_rule.quick" = "Quick Add Domain or IP…";
+"ui.native_rule.position" = "Position";
+"ui.native_rule.position_hint" = "Enter 1 to %d in source order.";
+"ui.native_rule.after_match" = "Rules after MATCH may never be reached. Check the position.";
+"ui.native_rule.insert_before" = "Insert Before…";
+"ui.native_rule.duplicate" = "Duplicate as New Rule…";
+"ui.native_rule.runtime_source" = "Runtime Remote";
+"ui.native_rule.local_source" = "Local config";
+"ui.native_rule.subscription_source" = "Local subscription";
+"ui.rule_list.title" = "Manage Rule Sets and Sub-Rules";
+"ui.rule_list.provider" = "Rule set";
+"ui.rule_list.subrule" = "Sub-rule";
+"ui.rule_list.source" = "Select a source";
+"ui.rule_list.origin.file" = "Local file";
+"ui.rule_list.origin.inline" = "Inline rule set";
+"ui.rule_list.origin.subrule" = "Sub-rule";
+"ui.rule_list.origin.http" = "HTTP cache";
+"ui.rule_list.origin.remote" = "Remote machine";
+"ui.rule_list.origin.unsupported" = "Other source";
+"ui.rule_list.remote_locked" = "Only metadata is available. Remote entries cannot be viewed or edited.";
+"ui.rule_list.format_locked" = "This format (such as MRS) cannot be safely read or edited. You can add a higher-priority main rule.";
+"ui.rule_list.no_file" = "No readable file or cache was found. Nothing was downloaded.";
+"ui.rule_list.unsafe_path" = "This path is outside the allowed rule folders. The file was not read.";
+"ui.rule_list.oversize" = "The file exceeds 32 MiB. Open it in a separate editor.";
+"ui.rule_list.read_only" = "The source is read-only or shared with another provider. It will not be modified.";
+"ui.rule_list.http_locked" = "Showing the cached copy. The subscription and cache cannot be edited. You can create a local override.";
+"ui.rule_list.reference_hint" = "An entry affects every rule referencing this set. Change its policy on the main RULE-SET row.";
+"ui.rule_list.subrule_hint" = "Changes affect every SUB-RULE referencing this group.";
+"ui.rule_list.count" = "%d entries";
+"ui.rule_list.search" = "Search this source by text or #number";
+"ui.rule_list.no_matches" = "No matches in this source.";
+"ui.rule_list.empty" = "This list is empty.";
+"ui.rule_list.more" = "Show More";
+"ui.rule_list.copy" = "Copy Original Text";
+"ui.rule_list.copy_visible" = "Copy Visible Fields";
+"ui.rule_list.copy_name" = "Copy Source Name";
+"ui.rule_list.add" = "New Entry";
+"ui.rule_list.save" = "Save";
+"ui.rule_list.override" = "New Local Override…";
+"ui.rule_list.override_hint" = "Source: %@. Adds a local main rule without editing the source. First match wins; the default position is first. Check the condition, policy and position before saving.";
+"ui.rule_list.delete_confirm" = "Delete this entry?";
+"ui.rule_list.delete_details" = "In %@, remove only entry #%d. All references to this list are affected. A backup will be created first.";
+"ui.rule_list.example.subrule" = "Enter one complete rule, e.g. DOMAIN,example.org,DIRECT.";
+"ui.rule_list.example.domain" = "Enter a domain condition, e.g. +.example.org, without a policy.";
+"ui.rule_list.example.ipcidr" = "Enter a CIDR, e.g. 192.0.2.0/24, without a policy.";
+"ui.rule_list.example.classical" = "Enter a native condition, e.g. DOMAIN,example.org, without a policy.";
 "ui.native_rule.edit" = "Edit Rule";
+"ui.native_rule.delete" = "Delete Rule…";
+"ui.native_rule.delete_row" = "Delete rule #%d";
+"ui.native_rule.delete_confirm" = "Delete this routing rule?";
+"ui.native_rule.delete_details" = "In %@, only rule #%d will be removed. Other rules and ruleset files will stay intact. A backup will be created first.";
+"ui.native_rule.delete_subscription" = "A full subscription update may bring this rule back.";
+"ui.native_rule.delete_unsafe" = "This list cannot be changed without risking other content. The file is unchanged. Check the source file.";
+"ui.native_rule.delete_failed" = "Could Not Delete Rule";
+"ui.native_rule.delete_stale" = "The configuration or rules changed. Refresh Routing and select the rule again.";
+"ui.native_rule.deleted" = "Rule deleted and applied to the running core.";
+"ui.native_rule.deleted_file" = "Rule deleted from the file, not yet applied to the core.";
 "ui.native_rule.raw_mode" = "Edit raw rule";
 "ui.native_rule.raw" = "Native rule text";
 "ui.native_rule.raw_hint" = "Enter one native mihomo rule. The core validates complex expressions and unknown types.";
@@ -837,6 +900,7 @@
 "ui.batch_unlock.error.remote_unsupported" = "Batch unlock checks require a local temporary mihomo core and are unavailable for remote machines.";
 "ui.batch_unlock.error.config_unavailable" = "No active local configuration file is available for probing.";
 "ui.batch_unlock.error.binary_unavailable" = "No executable local mihomo core binary was found.";
+"ui.batch_unlock.error.stalled" = "No results for 90 seconds. The temporary check was stopped. Check your connection before retrying.";
 "ui.batch_unlock.error.startup_failed" = "Failed to start probe core: %@";
 
 /* Traffic statistics */
@@ -986,3 +1050,6 @@
 "log.config.invalid_yaml" = "Use a valid mihomo YAML mapping.";
 "log.config.stop_before_delete" = "Stop the core or add another configuration before deleting this one.";
 "ui.dav.preview" = "%d new, %d overwritten, %d unchanged, %d missing local dependencies.";
+
+"log.latency.group_missing" = "Group latency check returned 404. Refreshing the group list.";
+"log.latency.node_missing" = "Node latency check returned 404. Could not uniquely locate the node; refreshing the list.";

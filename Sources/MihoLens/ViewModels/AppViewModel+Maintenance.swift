@@ -4,6 +4,7 @@ import Foundation
 extension AppViewModel {
     func invalidateControllerSession() {
         controllerSession.invalidate()
+        clearSettingsFeedback()
         coreUpgradeFeedbackClearTask?.cancel()
         coreUpgradeFeedbackClearTask = nil
         geoUpdateFeedbackClearTask?.cancel()

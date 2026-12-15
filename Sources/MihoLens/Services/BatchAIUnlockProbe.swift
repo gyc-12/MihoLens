@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Yams
 
 enum BatchAIUnlockTarget: String, CaseIterable, Identifiable, Sendable {
@@ -270,6 +271,7 @@ enum BatchAIUnlockError: Error, Equatable, Sendable {
     case configUnavailable
     case noTestableNodes
     case probeStartupFailed(String)
+    case probeStalled
 }
 
 struct BatchUnlockWorkerSlot: Equatable, Sendable {
@@ -286,6 +288,19 @@ struct BatchUnlockWorkerSlot: Equatable, Sendable {
 private actor BatchNodeCursor {
     private let nodes: [String]
     private var nextIndex = 0
+    private var lastProgress = ContinuousClock.now
+
+    func markCompleted() { self.lastProgress = .now }
+
+    /// Measure inactivity, not the duration of a large batch. Sleeping releases the actor.
+    func watchForStall(timeout: Duration) async throws {
+        while true {
+            try Task.checkCancellation()
+            let deadline = self.lastProgress + timeout
+            guard ContinuousClock.now < deadline else { throw BatchAIUnlockError.probeStalled }
+            try await Task.sleep(until: deadline, clock: .continuous)
+        }
+    }
 
     init(nodes: [String]) {
         self.nodes = nodes
@@ -309,11 +324,13 @@ struct BatchAIUnlockProbe: Sendable {
     let binary: String
     let home: URL
     let startupTimeout: Duration
+    let inactivityTimeout: Duration
 
-    init(binary: String, home: URL, startupTimeout: Duration = .seconds(25)) {
+    init(binary: String, home: URL, startupTimeout: Duration = .seconds(25), inactivityTimeout: Duration = .seconds(90)) {
         self.binary = binary
         self.home = home
         self.startupTimeout = startupTimeout
+        self.inactivityTimeout = inactivityTimeout
     }
 
     struct PreparedProbeConfig {
@@ -532,11 +549,18 @@ struct BatchAIUnlockProbe: Sendable {
         process.standardOutput = handle
         process.standardError = handle
         try process.run()
-        defer {
-            if process.isRunning {
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        @Sendable func stopTemporaryCore() {
+            let shouldStop = stopped.withLock { didStop in
+                guard !didStop else { return false }
+                didStop = true
+                return true
+            }
+            if shouldStop, process.isRunning {
                 _ = Darwin.kill(process.processIdentifier, SIGKILL)
             }
         }
+        defer { stopTemporaryCore() }
 
         let (client, workers) = try await self.waitUntilReady(
             process: process,
@@ -549,6 +573,14 @@ struct BatchAIUnlockProbe: Sendable {
 
         let cursor = BatchNodeCursor(nodes: nodes)
         try await withThrowingTaskGroup(of: Void.self) { group in
+            // Unlike waitForAll(), next() propagates the watchdog failure immediately
+            // so the group cancels in-flight requests before unwinding the core's defer.
+            group.addTask {
+                // Release our own temporary child even if a blocked worker is slow to cancel.
+                defer { stopTemporaryCore() }
+                try await cursor.watchForStall(timeout: self.inactivityTimeout)
+            }
+            defer { group.cancelAll() }
             for worker in workers {
                 group.addTask {
                     while let node = await cursor.next() {
@@ -569,6 +601,7 @@ struct BatchAIUnlockProbe: Sendable {
                         let elapsed = ContinuousClock.now - startedAt
                         let elapsedMs = max(1, Int(elapsed.components.seconds * 1000)
                             + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+                        await cursor.markCompleted()
                         await onEvent(.nodeCompleted(
                             nodeName: node,
                             result: outcome.result,
@@ -577,7 +610,8 @@ struct BatchAIUnlockProbe: Sendable {
                     }
                 }
             }
-            try await group.waitForAll()
+            for _ in workers { try await group.next() }
+            try Task.checkCancellation()
         }
     }
 

@@ -8,7 +8,7 @@ extension AppViewModel {
             managedProcess.onLog = { [weak self] line in
                 Task { @MainActor in
                     guard self?.isRemoteTarget != true else { return }
-                    self?.appendMihomoLog(level: "info", message: line)
+                    self?.appendMihomoLog(level: Self.processLogLevel(line), message: line)
                 }
             }
             managedProcess.onTermination = { [weak self] code in
@@ -83,11 +83,8 @@ extension AppViewModel {
         } else {
             self.refreshControllerUIURL()
         }
-        if let persisted = loadPersistedEditableSettingsSnapshot() {
-            applyEditableSettingsSnapshotToUI(persisted)
-            self.preserveLocalSettingsOnNextSync = true
-            if self.processManager.isRunning { self.pendingAppLaunchOverlaySettings = persisted }
-        }
+        // UserDefaults is never a source of truth for the selected profile.
+        self.scheduleNativeSnapshot()
         let persistedSystemProxyExceptions = loadPersistedSystemProxyExceptions() ?? Self.defaultSystemProxyExceptions
         self.replaceSystemProxyExceptionsDraft(with: persistedSystemProxyExceptions)
         self.lastSavedSystemProxyExceptions = self.normalizedSystemProxyExceptionValues(persistedSystemProxyExceptions)
@@ -97,8 +94,6 @@ extension AppViewModel {
         self.controllerSession.startupRefreshTask = Task { [weak self] in
             guard let self, self.isCurrentControllerSession(session) else { return }
             await self.refreshFromAPI(includeSlowCalls: true)
-            guard self.isCurrentControllerSession(session) else { return }
-            await self.applyPendingAppLaunchSettingsOverlayIfNeeded()
             guard self.isCurrentControllerSession(session) else { return }
             if self.hasSystemProxyOpenIntent {
                 await self.refreshSystemProxyHelperStatus()

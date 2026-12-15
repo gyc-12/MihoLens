@@ -54,6 +54,7 @@ struct MenuBarRootView: TranslatingView {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     @StateObject var rootViewModel = ProxyGroupsViewModel()
+    @State private var tabScrollOffsets = Dictionary(uniqueKeysWithValues: RootTab.allCases.map { ($0, PanelScrollOffset()) })
     @Namespace var segmentedSelectionNamespace
 
     @State var switchingMode: CoreMode?
@@ -109,6 +110,9 @@ struct MenuBarRootView: TranslatingView {
         .sheet(isPresented: self.$appViewModel.showsTrafficStatistics) {
             TrafficStatisticsView().environmentObject(self.appViewModel)
         }
+        .sheet(item: self.$appViewModel.ruleLibraryContext) { context in
+            RuleLibraryView(context: context).environmentObject(self.appViewModel)
+        }
         .sheet(item: self.$appViewModel.nativeRuleEditorContext) { context in
             NativeRuleEditorView(context: context).environmentObject(self.appViewModel)
         }
@@ -147,7 +151,13 @@ struct MenuBarRootView: TranslatingView {
 
             ScrollView(.vertical) {
                 self.measuredTabContent(for: self.rootViewModel.currentTab)
+                    .background {
+                        if let position = self.tabScrollOffsets[self.rootViewModel.currentTab] {
+                            PanelScrollCheckpoint(position: position)
+                        }
+                    }
             }
+            .id(self.rootViewModel.currentTab)
             .scrollIndicators(.hidden)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .frame(height: tabScrollAreaHeight, alignment: .top)

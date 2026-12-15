@@ -156,7 +156,7 @@ struct WebDAVSyncSheetView: TranslatingView {
     private func show(_ error: Error) {
         failed = true
         guard let e = error as? WebDAVError else {
-            if error is QuickRuleError {
+            if error is QuickRuleError || error is NativeCoreSettingsService.Failure {
                 feedback = appViewModel.configErrorText(error)
             } else if error is MihomoConfigValidationError || error is MihomoBinaryResolutionError {
                 feedback = appViewModel.coreErrorMessage(error)

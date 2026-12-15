@@ -696,6 +696,7 @@ struct SystemTabView: TranslatingView {
                     onSelect: { level in
                         Task { await self.appViewModel.applyEditableCoreSetting(.logLevel, to: level.rawValue) }
                     }))
+                    .disabled(!self.appViewModel.canEditCoreFlags)
                 Button {
                     self.isExceptionsExpanded.toggle()
                 } label: {
@@ -807,7 +808,7 @@ struct SystemTabView: TranslatingView {
                         item.title,
                         symbol: item.symbol,
                         isOn: item.isOn,
-                        isDisabled: self.appViewModel.isCoreSettingSyncing || !self.appViewModel.canEditControllerSettings,
+                        isDisabled: !self.appViewModel.canEditCoreFlags,
                         showsDivider: !isRemote || item.id != coreToggleItems.last?.id)
                 }
                 if !isRemote {

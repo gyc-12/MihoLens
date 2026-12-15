@@ -127,7 +127,7 @@ struct NativeRuleViewModelTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
-    func renderNativeRulesForVisualReview() throws {
+    func renderNativeRulesForVisualReview() async throws {
         let directory = URL(
             fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -136,27 +136,47 @@ struct NativeRuleViewModelTests {
         let model = environment.model
         let document = try #require(model.nativeRuleDocument)
         let context = NativeRuleEditorContext(document: document, entry: document.entries[1], isSubscription: true)
+        let add = NativeRuleEditorContext.insertion(document: document, at: 1, raw: "DST-PORT,443,DIRECT",
+                                                   isSubscription: false, session: nil, revision: nil)
         model.controller = "127.0.0.1:1"
         model.statusBarDisplayMode = .iconOnly
         for language in AppLanguage.allCases {
             model.uiLanguage = language
             for (name, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
-                try self.render(
+                try await self.render(
                     NativeRuleEditorView(context: context).environmentObject(model).environment(\.colorScheme, scheme)
                         .defaultAppStorage(model.defaults),
                     size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight), scheme: scheme,
                     path: directory.appendingPathComponent("native-editor-\(language.rawValue)-\(name).png"))
-                try self.render(
+                try await self.render(
                     ScrollView { RulesTabView().environmentObject(model).environmentObject(model.proxyStore) }
                         .environment(
                             \.colorScheme, scheme).defaultAppStorage(model.defaults),
                     size: CGSize(width: MenuBarLayoutTokens.contentWidth, height: 480), scheme: scheme,
                     path: directory.appendingPathComponent("native-rules-\(language.rawValue)-\(name).png"))
+                try await self.render(
+                    NativeRuleEditorView(context: add).environmentObject(model).environment(\.colorScheme, scheme)
+                        .defaultAppStorage(model.defaults),
+                    size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight), scheme: scheme,
+                    path: directory.appendingPathComponent("native-add-\(language.rawValue)-\(name).png"))
             }
+        }
+        let inline = "rule-providers:\n  examples: {type: inline, behavior: domain, payload: ['one.example', 'two.example']}\nrules: ['RULE-SET,examples,DIRECT']\n"
+        try Data(inline.utf8).write(to: environment.config)
+        model.refreshNativeRuleDocument()
+        model.openRuleLibrary(.provider("examples"))
+        let library = try #require(model.ruleLibraryContext)
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            try await self.render(
+                RuleLibraryView(context: library).environmentObject(model).environment(\.colorScheme, .light)
+                    .defaultAppStorage(model.defaults),
+                size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight), scheme: .light,
+                path: directory.appendingPathComponent("native-library-\(language.rawValue)-light.png"))
         }
     }
 
-    private func render<Content: View>(_ content: Content, size: CGSize, scheme: ColorScheme, path: URL) throws {
+    private func render<Content: View>(_ content: Content, size: CGSize, scheme: ColorScheme, path: URL) async throws {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -166,7 +186,7 @@ struct NativeRuleViewModelTests {
         window.contentView = host
         host.frame = NSRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        try await Task.sleep(for: .milliseconds(240))
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)

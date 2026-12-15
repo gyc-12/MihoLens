@@ -101,12 +101,13 @@ struct RulesGroupExpansionState: Equatable {
 struct PresentRulesOutput: Equatable {
     let rules: [RuleItem]
     let groups: [RuleGroup]
+    let hasEditableRows: Bool
     let providerLookup: [String: ProviderDetail]
     let policyOptions: [RulePolicyOption]
     let typeCounts: [RulesTypeFilter: Int]
 
     static let empty = PresentRulesOutput(
-        rules: [], groups: [], providerLookup: [:], policyOptions: [.all], typeCounts: [:])
+        rules: [], groups: [], hasEditableRows: false, providerLookup: [:], policyOptions: [.all], typeCounts: [:])
 }
 
 @MainActor
@@ -135,10 +136,13 @@ final class RulesViewModel: ObservableObject {
         self.customOnly = false
     }
 
-    func updateVisibleRules(items: [RuleItem], providers: [String: ProviderDetail]) {
+    func updateVisibleRules(items: [RuleItem], providers: [String: ProviderDetail],
+                            source: String = "", customLabel: String = "") {
         let items = self.customOnly ? items.filter { $0.nativeEntry?.isCustom == true } : items
         let policyOptions = self.makePolicyOptions(from: items)
         let keyword = self.filterText.trimmed
+        let matchesSource = !keyword.isEmpty && source.localizedStandardContains(keyword)
+        let matchesCustom = !keyword.isEmpty && customLabel.localizedStandardContains(keyword)
         let policyFilter = self.policyFilter
         let typeFilter = self.typeFilter
 
@@ -147,7 +151,9 @@ final class RulesViewModel: ObservableObject {
         } else {
             items.filter { rule in
                 guard policyFilter.isAll || rule.proxy.trimmedOrEmpty == policyFilter.name else { return false }
-                guard keyword.isEmpty
+                guard keyword.isEmpty || matchesSource || (matchesCustom && rule.nativeEntry?.isCustom == true)
+                    || rule.nativeEntry?.raw.localizedStandardContains(keyword) == true
+                    || (keyword.first == "#" && rule.nativeEntry.map { "#\($0.index + 1)" == keyword } == true)
                     || rule.payload?.localizedStandardContains(keyword) == true
                     || rule.type?.localizedStandardContains(keyword) == true
                     || rule.proxy?.localizedStandardContains(keyword) == true else {
@@ -171,6 +177,7 @@ final class RulesViewModel: ObservableObject {
         let next = PresentRulesOutput(
             rules: filtered,
             groups: self.groupByPolicy ? self.makeGroups(from: filtered) : [],
+            hasEditableRows: filtered.contains { $0.nativeEntry != nil },
             providerLookup: self.makeProviderLookup(from: providers),
             policyOptions: policyOptions,
             typeCounts: typeCounts)

@@ -141,6 +141,8 @@ final class ConnectionsViewModel: ObservableObject {
             refreshTask?.cancel()
         }
     }
+    // Removing a confirmed row invalidates the filter cache, not other in-flight closes.
+    private var pauseSession: UInt64 = 0
     private var pauseGeneration: UInt64 = 0
     private var pausedResult: (query: Query, result: ResultRows)?
     private var refreshTask: Task<Void, Never>?
@@ -156,6 +158,7 @@ final class ConnectionsViewModel: ObservableObject {
     }
 
     func togglePause(currentConnections: [ConnectionSummary]) {
+        self.pauseSession &+= 1
         if self.isPaused {
             self.isPaused = false
             self.pausedConnections = nil
@@ -165,8 +168,32 @@ final class ConnectionsViewModel: ObservableObject {
         }
     }
 
+    enum CloseRequest {
+        case all, one(String), selection([String])
+    }
+
+    /// Only update the same paused list, and only for rows the controller acknowledged.
+    func disconnect(_ request: CloseRequest, using app: AppViewModel) async {
+        let session = app.connectionsStore.sessionID
+        let pause = self.pauseSession
+        switch request {
+        case .all:
+            guard await app.closeAllConnections(), app.connectionsStore.sessionID == session,
+                  self.pauseSession == pause else { return }
+            self.clearPausedSnapshot()
+        case let .one(id):
+            guard await app.closeConnection(id: id), app.connectionsStore.sessionID == session,
+                  self.pauseSession == pause else { return }
+            self.removePausedConnections(ids: [id])
+        case let .selection(ids):
+            let closed = await app.closeConnections(ids: ids)
+            guard app.connectionsStore.sessionID == session, self.pauseSession == pause else { return }
+            self.removePausedConnections(ids: closed)
+        }
+    }
+
     func removePausedConnections(ids: Set<String>) {
-        guard self.isPaused, var snapshot = self.pausedConnections else { return }
+        guard !ids.isEmpty, self.isPaused, var snapshot = self.pausedConnections else { return }
         snapshot.removeAll { ids.contains($0.id) }
         self.pausedConnections = snapshot
     }

@@ -5,6 +5,8 @@
 - `make dist WITH_CORE=1 APP_VERSION=0.1.0-beta.1 BUILD_NUMBER=1` 打包本机架构预览版；省略 `WITH_CORE=1` 生成无核心版。产物位于 `dist/`。
 - 主分支 CI 通过后，手动运行 `Release Beta DMG`，输入不带 `v` 的完整版本，例如 `0.1.0-beta.1`。预发布使用独立标签，不覆盖已有版本。
 - 正式版需单独确认。先在 `CHANGELOG.md` 中写好对应版本，再运行 `Release DMG`。自动计算忽略预览版，无正式标签时默认从 `0.1.0` 开始。
+- 两条发布流程都会在同一提交上重跑 CI，通过后才打包。内置版固定使用 mihomo v1.19.35；升级时同步修改两条工作流。
+- 正式版可以推送新标签，或从 main 手动发布。发布前失败可在原提交重试；已有标签须指向本次提交，已有 Release（包括草稿）会中止流程，不覆盖附件。
 - `CFBundleShortVersionString` 仅包含三段数字，`MihoLensVersion` 保留完整预览版本。应用检查正式版更新，不推送预览版本。
 - `docs/` 使用 pnpm 10.32.1，运行 `pnpm install --frozen-lockfile` 和 `pnpm types:check` 检查文档并同步更新记录。
 

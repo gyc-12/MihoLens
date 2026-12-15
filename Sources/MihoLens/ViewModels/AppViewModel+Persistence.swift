@@ -59,6 +59,7 @@ extension AppViewModel {
     func syncConfigDisplayState() {
         let selected = self.configService.selectedConfig.map(self.canonicalProviderPath)
         if selected != self.presentedConfigURL {
+            if !isRemoteTarget, presentedConfigURL != nil { clearSettingsFeedback() }
             self.presentedConfigURL = selected
             if !self.isRemoteTarget { self.clearProxyPresentation() }
         }

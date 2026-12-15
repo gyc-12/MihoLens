@@ -32,7 +32,8 @@ final class MihoLensAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
-        false
+        // Opt into secure decoding without opting this menu-bar app into window restoration.
+        true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

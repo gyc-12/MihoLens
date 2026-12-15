@@ -19,7 +19,12 @@ enum NativeConfigTransaction {
                        apply: () async throws -> Void, restoreRuntime: () async throws -> Void) async throws -> URL? {
         try edit.checkUnchanged()
         guard edit.hasChanges else {
-            try await apply()
+            do { try await apply() }
+            catch {
+                let failure = error
+                try await restoreRuntime()
+                throw failure
+            }
             return nil
         }
         let staged = try staging.validationFiles(for: edit)
@@ -51,6 +56,10 @@ enum NativeConfigTransaction {
             throw failure
         }
         return edit.creating ? nil : backup
+    }
+
+    static func installTemplate(_ data: Data, at url: URL, replacing original: Data?) throws {
+        try replace(data, at: url, creating: original == nil, expected: original)
     }
 
     private static func replace(_ data: Data, at url: URL, creating: Bool, expected: Data? = nil) throws {

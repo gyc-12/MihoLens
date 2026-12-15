@@ -127,89 +127,39 @@ extension AppViewModel {
             return
         }
 
-        func fetchProviderSummary(_ endpoint: Endpoint, onError: (Error) -> String) async -> ProviderSummary {
-            do {
-                return try await client.request(endpoint)
-            } catch {
-                guard checkpoint() else { return ProviderSummary(providers: [:]) }
-                appendLog(level: "error", message: onError(error))
-                return ProviderSummary(providers: [:])
-            }
-        }
-
-        let proxyProviders = await fetchProviderSummary(.proxyProviders) {
-            tr("log.providers.fetch_proxy_failed", $0.localizedDescription)
+        // The core owns initial downloads and subscription intervals. Forcing a PUT for
+        // every provider at each launch duplicates downloads, especially after errors.
+        var failures = 0
+        var count = 0
+        do {
+            let proxies: ProviderSummary = try await client.request(.proxyProviders)
+            guard checkpoint() else { return }
+            let visible = visibleRuntimeProviders(proxies.providers)
+            publishRuntimeProxyProviders(visible)
+            count += visible.count
+        } catch {
+            guard checkpoint() else { return }
+            failures += 1
+            appendLog(level: "error", message: tr("log.providers.fetch_proxy_failed", error.localizedDescription))
         }
         guard checkpoint() else { return }
-        let ruleProviders = await fetchProviderSummary(.ruleProviders) {
-            tr("log.providers.fetch_rule_failed", $0.localizedDescription)
+        do {
+            let rules: ProviderSummary = try await client.request(.ruleProviders)
+            guard checkpoint() else { return }
+            ruleProviders = rules.providers
+            providerRuleCount = rules.providers.count
+            count += rules.providers.count
+        } catch {
+            guard checkpoint() else { return }
+            failures += 1
+            appendLog(level: "error", message: tr("log.providers.fetch_rule_failed", error.localizedDescription))
         }
-
         guard checkpoint() else { return }
-        let proxyNames = proxyProviders.providers.keys.sorted()
-        let ruleNames = ruleProviders.providers.keys.sorted()
-        let total = proxyNames.count + ruleNames.count
-        var done = 0
-        var failed = 0
-        func publishUpdatingProgress() {
-            self.updateProviderRefreshStatus(
-                ProviderRefreshStatusUpdate(
-                    phase: .updating,
-                    trigger: trigger,
-                    progressDone: done,
-                    progressTotal: total,
-                    message: tr("app.provider_refresh.updating", done, total),
-                    generation: generation))
-        }
-
-        publishUpdatingProgress()
-
-        guard checkpoint() else { return }
-
-        let proxyResult = await self.updateProvidersSequential(
-            names: proxyNames,
-            operation: { name in
-                try await client.requestNoResponse(.updateProxyProvider(name: name))
-            },
-            onError: { name, error in
-                tr("log.providers.proxy_update_failed", name, error.localizedDescription)
-            },
-            shouldContinue: checkpoint,
-            onStep: {
-                done += 1
-                publishUpdatingProgress()
-            })
-        failed += proxyResult.failed
-        guard proxyResult.completed, checkpoint() else { return }
-
-        let ruleResult = await self.updateProvidersSequential(
-            names: ruleNames,
-            operation: { name in
-                try await client.requestNoResponse(.updateRuleProvider(name: name))
-            },
-            onError: { name, error in
-                tr("log.providers.rule_update_failed", name, error.localizedDescription)
-            },
-            shouldContinue: checkpoint,
-            onStep: {
-                done += 1
-                publishUpdatingProgress()
-            })
-        failed += ruleResult.failed
-        guard ruleResult.completed, checkpoint() else { return }
-
-        let resultPhase: ProviderRefreshPhase = failed == 0 ? .succeeded : .failed
-        let resultMessage = failed == 0
-            ? tr("app.provider_refresh.updated")
-            : tr("app.provider_refresh.partial_failed", failed)
-        self.updateProviderRefreshStatus(
-            ProviderRefreshStatusUpdate(
-                phase: resultPhase,
-                trigger: trigger,
-                progressDone: done,
-                progressTotal: total,
-                message: resultMessage,
-                generation: generation))
+        updateProviderRefreshStatus(ProviderRefreshStatusUpdate(
+            phase: failures == 0 ? .succeeded : .failed,
+            trigger: trigger, progressDone: count, progressTotal: count,
+            message: failures == 0 ? tr("app.provider_refresh.updated") : tr("app.provider_refresh.partial_failed", failures),
+            generation: generation))
         controllerSession.providerRefreshTask = nil
     }
 
