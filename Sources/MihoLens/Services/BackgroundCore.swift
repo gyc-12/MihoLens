@@ -8,6 +8,13 @@ protocol BackgroundCoreManaging: MihomoControlling {
     func resumeBackgroundCore() -> BackgroundCoreResumption
 }
 
+enum BackgroundCoreHandoffFailure: String, Error {
+    case unavailable = "process-unavailable"
+    case identityUnverified = "identity-unverified"
+    case receiptWrite = "receipt-write"
+    case logDrainStart = "log-drain-start"
+}
+
 enum BackgroundCoreResumption: Equatable, Sendable {
     case none
     case expired(ManagedProxyTarget)
@@ -34,17 +41,30 @@ struct BackgroundCoreIdentity: Codable, Equatable, Sendable {
 
     // Never assume a PID, a controller port or the process name identifies our child.
     static func capture(pid: pid_t, binary: URL) -> Self? {
-        guard pid > 1, Darwin.kill(pid, 0) == 0 else { return nil }
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-              info.pbi_ruid == getuid(), info.pbi_status != SZOMB else { return nil }
+        guard pid > 1, Darwin.kill(pid, 0) == 0,
+              let identity = Self.readIdentity(pid: pid) else { return nil }
         var path = [UInt8](repeating: 0, count: 4096)
         let length = proc_pidpath(pid, &path, UInt32(path.count))
         guard length > 0, let executable = String(bytes: path.prefix { $0 != 0 }, encoding: .utf8),
               URL(fileURLWithPath: executable).standardizedFileURL.resolvingSymlinksInPath().path ==
-                binary.standardizedFileURL.resolvingSymlinksInPath().path else { return nil }
-        return Self(pid: pid, seconds: info.pbi_start_tvsec, microseconds: info.pbi_start_tvusec)
+                binary.standardizedFileURL.resolvingSymlinksInPath().path,
+              Self.readIdentity(pid: pid) == identity else { return nil }
+        return identity
+    }
+
+    private static func readIdentity(pid: pid_t) -> Self? {
+        // PROC_PIDTBSDINFO can deny access to our own setuid core. KERN_PROC_PID exposes
+        // the real UID and precise process birth time even after TUN authorization.
+        var query: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var info = kinfo_proc()
+        let expectedSize = MemoryLayout<kinfo_proc>.stride
+        var size = expectedSize
+        guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size == expectedSize,
+              info.kp_proc.p_pid == pid, info.kp_eproc.e_pcred.p_ruid == getuid(),
+              info.kp_proc.p_stat != SZOMB else { return nil }
+        let birth = info.kp_proc.p_starttime
+        guard birth.tv_sec > 0, (0..<1_000_000).contains(birth.tv_usec) else { return nil }
+        return Self(pid: pid, seconds: UInt64(birth.tv_sec), microseconds: UInt64(birth.tv_usec))
     }
 
     func matches(_ directory: WorkingDirectoryManager) -> Bool {

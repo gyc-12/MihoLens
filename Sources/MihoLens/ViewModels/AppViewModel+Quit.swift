@@ -63,6 +63,11 @@ extension AppViewModel {
             return false
         }
 
+        func cancelHandoff(_ failure: BackgroundCoreHandoffFailure?) -> Bool {
+            self.appendLog(level: "error", message: self.tr("log.quit.core_handoff_failed", failure?.rawValue ?? "unknown"))
+            return cancel("app.quit.handoff_failed")
+        }
+
         guard self.canConfirmQuit else { return cancel("app.quit.busy") }
         let impact = self.quitImpact
         guard ask?(impact) ?? self.askToQuit(impact) else { return false }
@@ -70,7 +75,7 @@ extension AppViewModel {
         guard self.canConfirmQuit, self.quitImpact == impact else { return cancel("app.quit.changed") }
         if impact.keepRunning, let pid = impact.localPID {
             guard let manager = self.processManager as? any BackgroundCoreManaging else {
-                return cancel("app.quit.handoff_failed")
+                return cancelHandoff(.unavailable)
             }
             let digest = self.appliedProviderConfig.flatMap { config -> Data? in
                 guard config.status == .running(pid: pid) else { return nil }
@@ -80,7 +85,7 @@ extension AppViewModel {
                 try manager.leaveRunning(pid: pid, context: .init(configDigest: digest, proxy: impact.localProxy))
                 self.didLeaveCoreRunning = true
             } catch {
-                return cancel("app.quit.handoff_failed")
+                return cancelHandoff(error as? BackgroundCoreHandoffFailure)
             }
         }
         return true

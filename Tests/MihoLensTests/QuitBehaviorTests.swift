@@ -13,14 +13,15 @@ private final class QuitTestCore: BackgroundCoreManaging, @unchecked Sendable {
     var detectedBinaryPath: String? { nil }
     var stopped = false
     var handoff: BackgroundCoreContext?
-    var rejectHandoff = false
+    var handoffError: (any Error)?
     func validateConfigAsync(configPath: String) async throws {}
     func startAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus { self.status }
     func restartAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus { self.status }
     func stop() { self.stopped = true; self.status = .stopped }
     func stopAsync() async { self.stopImmediately() }
     func leaveRunning(pid: Int32, context: BackgroundCoreContext) throws {
-        guard self.status == .running(pid: pid), !self.rejectHandoff else { throw CocoaError(.fileWriteUnknown) }
+        guard self.status == .running(pid: pid) else { throw BackgroundCoreHandoffFailure.unavailable }
+        if let handoffError { throw handoffError }
         self.handoff = context
     }
     var expiredTarget: ManagedProxyTarget?
@@ -147,9 +148,17 @@ struct QuitBehaviorTests {
         model.coreActionState = .idle
         #expect(!model.confirmUserQuit(ask: { _ in core.status = .running(pid: 123); return true },
                                        warn: { warnings.append($0) }))
-        core.rejectHandoff = true
+        core.handoffError = BackgroundCoreHandoffFailure.identityUnverified
         #expect(!model.confirmUserQuit(ask: { _ in true }, warn: { warnings.append($0) }))
-        #expect(warnings == ["app.quit.busy", "app.quit.changed", "app.quit.handoff_failed"])
+        let reason = BackgroundCoreHandoffFailure.identityUnverified.rawValue
+        #expect(model.errorLogs.first?.message == model.tr("log.quit.core_handoff_failed", reason))
+        core.handoffError = NSError(
+            domain: NSCocoaErrorDomain, code: CocoaError.fileWriteUnknown.rawValue,
+            userInfo: [NSLocalizedDescriptionKey: "must-not-appear-in-logs"])
+        #expect(!model.confirmUserQuit(ask: { _ in true }, warn: { warnings.append($0) }))
+        #expect(model.errorLogs.first?.message == model.tr("log.quit.core_handoff_failed", "unknown"))
+        #expect(!model.errorLogs.contains { $0.message.contains("must-not-appear-in-logs") })
+        #expect(warnings == ["app.quit.busy", "app.quit.changed", "app.quit.handoff_failed", "app.quit.handoff_failed"])
         #expect(!model.didLeaveCoreRunning && !core.stopped && core.handoff == nil)
     }
 

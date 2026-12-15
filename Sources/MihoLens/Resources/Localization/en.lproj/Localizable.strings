@@ -186,6 +186,7 @@
 "app.quit.busy" = "The core or settings are being updated. Try again when the operation finishes.";
 "app.quit.changed" = "The core or proxy state changed. Please confirm again.";
 "app.quit.handoff_failed" = "MihoLens couldn’t safely leave the local core running. Try again, or choose Stop Local Core under Settings → When Quitting.";
+"log.quit.core_handoff_failed" = "Local core handoff failed; quit cancelled (%@).";
 "app.quit.profile_changed" = "The background core is running, but its profile changed or is missing. Select a profile and restart the core to reconnect.";
 "ui.settings.launch_at_login" = "Start at Login";
 "ui.settings.menu_bar_style" = "Menu Bar Style";

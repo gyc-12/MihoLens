@@ -188,6 +188,7 @@
 "app.quit.busy" = "正在切换内核或保存设置，完成后请再试。";
 "app.quit.changed" = "内核或代理状态已变化。请重新确认退出。";
 "app.quit.handoff_failed" = "无法安全保留本机内核，MihoLens 尚未退出。请重试，或在「设置 → 退出方式」中选择「同时停止内核」。";
+"log.quit.core_handoff_failed" = "本机内核交接失败，已取消退出（%@）。";
 "app.quit.profile_changed" = "后台内核仍在运行，但配置文件已变更或缺失。请重新选择配置并重启内核后再连接。";
 "ui.settings.launch_at_login" = "开机自启";
 "ui.settings.menu_bar_style" = "状态栏样式";

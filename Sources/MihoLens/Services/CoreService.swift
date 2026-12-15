@@ -723,14 +723,20 @@ extension MihomoProcessManager: BackgroundCoreManaging {
     func leaveRunning(pid: Int32, context: BackgroundCoreContext) throws {
         try self.lock.withLock {
             let directory = self.workingDirectoryManager
-            guard self.storedStatus == .running(pid: pid), !self.intentionalStop,
-                  let identity = BackgroundCoreIdentity.capture(pid: pid, binary: directory.managedMihomoBinaryURL),
+            guard self.storedStatus == .running(pid: pid), !self.intentionalStop else {
+                throw BackgroundCoreHandoffFailure.unavailable
+            }
+            guard let identity = BackgroundCoreIdentity.capture(pid: pid, binary: directory.managedMihomoBinaryURL),
                   self.resumedCore == identity ||
                     (self.process?.isRunning == true && self.process?.processIdentifier == pid)
-            else { throw CocoaError(.executableNotLoadable) }
+            else { throw BackgroundCoreHandoffFailure.identityUnverified }
 
             let record = BackgroundCoreRecord(identity: identity, context: context)
-            try record.save(in: directory)
+            do {
+                try record.save(in: directory)
+            } catch {
+                throw BackgroundCoreHandoffFailure.receiptWrite
+            }
             if let handle = self.stdoutHandle {
                 // Closing a pipe under a Go program can terminate it on the next log (SIGPIPE).
                 // Pass the read end to a zero-storage drain that exits on EOF with this core.
@@ -745,7 +751,7 @@ extension MihomoProcessManager: BackgroundCoreManaging {
                 } catch {
                     self.wireLogPipe(handle)
                     BackgroundCoreRecord.remove(identity, in: directory)
-                    throw error
+                    throw BackgroundCoreHandoffFailure.logDrainStart
                 }
                 self.stdoutHandle = nil
             }
