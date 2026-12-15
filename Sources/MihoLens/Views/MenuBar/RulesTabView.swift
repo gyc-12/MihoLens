@@ -100,6 +100,9 @@ struct RulesTabView: TranslatingView {
                 .buttonStyle(.plain).disabled(self.appViewModel.ruleListSources.isEmpty)
                 .accessibilityLabel(self.tr("ui.rule_list.title")).help(self.tr("ui.rule_list.title"))
                 Spacer(minLength: 0)
+                self.compactTopIcon("signpost.right", label: self.tr("ui.domain_route.open")) {
+                    self.appViewModel.openDomainRouteTest()
+                }
                 self.compactTopIcon("app.badge", label: self.tr("ui.app_rule.title")) {
                     await self.appViewModel.openApplicationRuleEditor()
                 }.disabled(!self.appViewModel.canEditApplicationRules)

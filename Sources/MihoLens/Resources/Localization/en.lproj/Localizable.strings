@@ -1074,3 +1074,27 @@
 
 "log.latency.group_missing" = "Group latency check returned 404. Refreshing the group list.";
 "log.latency.node_missing" = "Node latency check returned 404. Could not uniquely locate the node; refreshing the list.";
+
+// Domain route test
+"ui.domain_route.open" = "Test Domain Route";
+"ui.domain_route.title" = "Domain Route Test";
+"ui.domain_route.input_label" = "Enter domain or URL (optional port, default 443)";
+"ui.domain_route.placeholder" = "e.g. muse.ai or https://chatgpt.com";
+"ui.domain_route.test" = "Test Route";
+"ui.domain_route.testing" = "Probing live core routing decision…";
+"ui.domain_route.matched_rule" = "Matched Rule";
+"ui.domain_route.policy_chain" = "Policy Chain";
+"ui.domain_route.final_node" = "Final Exit Node";
+"ui.domain_route.mode_bypass_direct" = "Direct mode (rules bypassed)";
+"ui.domain_route.mode_bypass_global" = "Global mode (rules bypassed)";
+"ui.domain_route.locate_rule" = "Locate Rule";
+"ui.domain_route.add_override" = "Add Override Rule";
+"ui.domain_route.dial_error_hint" = "Rule and exit node matched, though the probe connection failed to dial (%@).";
+"ui.domain_route.runtime_diff_hint" = "Local configuration has unapplied changes; test results reflect the running core.";
+"ui.domain_route.note" = "Evaluates domain/IP rules and policy chains directly against the running mihomo core (excluding third-party app process rules).";
+"ui.domain_route.error.invalid" = "Enter a valid domain, IPv4 address, or HTTP(S) URL.";
+"ui.domain_route.error.core_stopped" = "Local core is stopped. Start the core before testing.";
+"ui.domain_route.error.controller" = "Could not reach the controller or subscribe to core logs.";
+"ui.domain_route.error.proxy_unavailable" = "No usable mixed or HTTP proxy port is enabled on the core.";
+"ui.domain_route.error.proxy_auth" = "The core proxy port requires authentication.";
+"ui.domain_route.error.timeout" = "Timed out waiting for the core routing log. Check the core and retry.";

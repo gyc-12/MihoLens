@@ -1074,3 +1074,27 @@
 
 "log.latency.group_missing" = "策略组测速返回 404，正在刷新策略组列表。";
 "log.latency.node_missing" = "节点测速返回 404，无法唯一定位节点，正在刷新列表。";
+
+// Domain route test
+"ui.domain_route.open" = "测试域名分流";
+"ui.domain_route.title" = "域名分流测试";
+"ui.domain_route.input_label" = "输入域名或网址（可选端口，默认 443）";
+"ui.domain_route.placeholder" = "例如 muse.ai 或 https://chatgpt.com";
+"ui.domain_route.test" = "开始测试";
+"ui.domain_route.testing" = "正在通过当前运行核心探测分流结果…";
+"ui.domain_route.matched_rule" = "命中规则";
+"ui.domain_route.policy_chain" = "策略链";
+"ui.domain_route.final_node" = "最终出口节点";
+"ui.domain_route.mode_bypass_direct" = "直连模式（跳过分流规则）";
+"ui.domain_route.mode_bypass_global" = "全局模式（跳过分流规则）";
+"ui.domain_route.locate_rule" = "定位规则";
+"ui.domain_route.add_override" = "添加覆盖规则";
+"ui.domain_route.dial_error_hint" = "规则与出口节点已命中，但探测连接未能拨通目标或节点（%@）。";
+"ui.domain_route.runtime_diff_hint" = "当前配置文件有未重载的本地改动，测试结果反映正在运行的核心状态。";
+"ui.domain_route.note" = "通过当前运行的 mihomo 核心实测域名/IP 规则与策略链（不含第三方应用进程规则）。";
+"ui.domain_route.error.invalid" = "请输入有效的域名、IPv4 地址或 HTTP(S) 网址。";
+"ui.domain_route.error.core_stopped" = "本地核心未运行，请先启动核心后再测试。";
+"ui.domain_route.error.controller" = "无法连接核心控制器或订阅运行日志，请检查核心状态。";
+"ui.domain_route.error.proxy_unavailable" = "核心未开启可用的混合或 HTTP 代理端口，无法发起分流探测。";
+"ui.domain_route.error.proxy_auth" = "核心代理端口要求身份验证，无法直接探测。";
+"ui.domain_route.error.timeout" = "探测超时，未收到核心的分流日志，请确认核心正常响应后重试。";

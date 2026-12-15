@@ -270,6 +270,8 @@ extension AppViewModel {
         connectionDetailContext = nil
         proxyGroupDetailName = nil
         networkCheckContext = nil
+        domainRouteContext = nil
+        pendingDomainRouteQuickTarget = nil
         showsTrafficStatistics = false
         ruleNavigationIDs = []
         pendingConnectionRuleNavigation = false

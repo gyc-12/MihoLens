@@ -144,6 +144,8 @@ final class AppViewModel: ObservableObject {
     @Published var nativeRuleDocumentError: String?
     @Published var nativeRuleEditorContext: NativeRuleEditorContext?
     @Published var ruleLibraryContext: RuleLibraryContext?
+    @Published var domainRouteContext: DomainRouteContext?
+    var pendingDomainRouteQuickTarget: QuickRuleTarget?
     @Published var nativeRuleSavingIndex: Int?
     @Published var nativeRuleSaveNotice: String?
     var lastRuleSaveApplied = false
@@ -309,6 +311,7 @@ final class AppViewModel: ObservableObject {
             || self.groupEditorContext != nil
             || self.nativeRuleEditorContext != nil
             || self.ruleLibraryContext != nil
+            || self.domainRouteContext != nil
             || self.connectionDetailContext != nil
             || self.proxyGroupDetailName != nil
             || self.networkCheckContext != nil

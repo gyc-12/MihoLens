@@ -79,16 +79,20 @@ struct ProxyHealthcheckSettings: Equatable {
 
 enum ConnectionRuleMatcher {
     static func candidates(for connection: ConnectionSummary, in rules: [RuleItem]) -> [RuleItem] {
-        guard let type = connection.rule.trimmedNonEmpty else { return [] }
+        self.candidates(ruleType: connection.rule, payload: connection.rulePayload, in: rules)
+    }
+
+    static func candidates(ruleType: String?, payload: String?, in rules: [RuleItem]) -> [RuleItem] {
+        guard let type = ruleType.trimmedNonEmpty else { return [] }
         let normalized = NativeRuleSyntax.normalizedType(type)
-        let payload = connection.rulePayload ?? ""
+        let targetPayload = payload ?? ""
         return rules.filter { rule in
             guard NativeRuleSyntax.normalizedType(rule.type ?? "") == normalized else { return false }
-            if let syntax = rule.nativeEntry?.syntax { return syntax.matchesRuntimePayload(payload) }
+            if let syntax = rule.nativeEntry?.syntax { return syntax.matchesRuntimePayload(targetPayload) }
             if ["DOMAIN", "DOMAINSUFFIX", "DOMAINKEYWORD"].contains(normalized) {
-                return rule.payload.trimmedOrEmpty.lowercased() == payload.lowercased()
+                return rule.payload.trimmedOrEmpty.lowercased() == targetPayload.lowercased()
             }
-            return rule.payload.trimmedOrEmpty == payload
+            return rule.payload.trimmedOrEmpty == targetPayload
         }
     }
 }

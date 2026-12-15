@@ -113,6 +113,11 @@ struct MenuBarRootView: TranslatingView {
         .sheet(item: self.$appViewModel.ruleLibraryContext) { context in
             RuleLibraryView(context: context).environmentObject(self.appViewModel)
         }
+        .sheet(item: self.$appViewModel.domainRouteContext, onDismiss: {
+            self.appViewModel.completeDomainRouteFollowUp()
+        }) { context in
+            DomainRouteTestView(context: context).environmentObject(self.appViewModel)
+        }
         .sheet(item: self.$appViewModel.nativeRuleEditorContext) { context in
             NativeRuleEditorView(context: context).environmentObject(self.appViewModel)
         }
