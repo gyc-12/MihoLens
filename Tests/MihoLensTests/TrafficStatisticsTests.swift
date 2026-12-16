@@ -248,22 +248,22 @@ struct TrafficStatisticsTests {
         #expect(environment.defaults.object(forKey: "miholens.traffic_statistics.enabled") as? Bool == false)
         let payload = try self.frame([self.connection("one", 1, 2)])
         model.trafficStatisticsEnabled = true
-        model.handleConnectionsPayload(payload, targetID: model.currentTrafficStatsTargetID)
+        await model.handleConnectionsPayload(payload, targetID: model.currentTrafficStatsTargetID)
         while model.acquisition.decoding { await Task.yield() }
         #expect(model.connectionsStore.connections.isEmpty && model.connectionsStore.connectionsCount == 0)
         let report = try await model.trafficStatisticsCollector.queryReport(targetID: "local", range: .day, filter: .all)
         #expect(report.proxyTotal == 0)
         let next = try frame([connection("one", 2, 4)])
-        model.handleConnectionsPayload(next, targetID: model.currentTrafficStatsTargetID)
+        await model.handleConnectionsPayload(next, targetID: model.currentTrafficStatsTargetID)
         let delta = try await model.trafficStatisticsCollector.queryReport(targetID: "local", range: .day, filter: .all)
         #expect(delta.proxyTotal == 3)
         model.isPanelPresented = true
         model.activeMenuTab = .logs
-        model.handleConnectionsPayload(payload, targetID: model.currentTrafficStatsTargetID)
+        await model.handleConnectionsPayload(payload, targetID: model.currentTrafficStatsTargetID)
         while model.acquisition.decoding { await Task.yield() }
         #expect(model.connectionsStore.connectionsCount == 0)
         model.activeMenuTab = .connections
-        model.handleConnectionsPayload(payload, targetID: model.currentTrafficStatsTargetID)
+        await model.handleConnectionsPayload(payload, targetID: model.currentTrafficStatsTargetID)
         while model.acquisition.decoding { await Task.yield() }
         #expect(model.connectionsStore.connectionsCount == 1)
 
@@ -325,7 +325,7 @@ extension TrafficStatisticsTests {
         model.isPanelPresented = true
         model.activeMenuTab = .connections
         let payload = try frame((0..<count).map { connection("id-\($0)", $0, 1) })
-        model.handleConnectionsPayload(payload, targetID: "local")
+        await model.handleConnectionsPayload(payload, targetID: "local")
         while model.acquisition.decoding { await Task.yield() }
         let live = model.connectionsStore.connections
         #expect(live.count == count)

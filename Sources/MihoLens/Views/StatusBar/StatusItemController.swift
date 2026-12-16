@@ -224,7 +224,15 @@ final class StatusItemController: NSObject {
     private var screenParametersObserver: Any?
     private var backingPropertiesObserver: Any?
     private var lockedPanelOriginX: CGFloat?
-    private var popoverHostingController: NSHostingController<StatusItemPopoverRootView>?
+    private struct WarmHostScope: Equatable {
+        let controllerSession: UUID
+        let profile: String
+        let language: AppLanguage
+        let appearance: AppAppearanceMode
+        let pinned: Bool
+    }
+
+    private let warmPopoverHost = DetachedPanelHost<StatusItemPopoverRootView, WarmHostScope>(retention: .seconds(8))
     private var bannerHostingController: NSHostingController<StatusItemBannerRootView>?
     private var panelStabilizationTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
@@ -288,13 +296,15 @@ final class StatusItemController: NSObject {
         self.stopLocalKeyMonitor()
         self.stopObservingScreenParameters()
         self.hideBanner()
-        self.unloadPopoverContent()
+        self.panel.contentViewController = nil
+        self.warmPopoverHost.discard()
         self.viewModel.setPanelPresented(false)
         self.appViewModel.releaseTransientUICaches()
         NSStatusBar.system.removeStatusItem(self.statusItem)
     }
 
     func suspendForQuitConfirmation() -> QuitPanelSuspension {
+        self.warmPopoverHost.discard()
         SideAttachedPopoverRegistry.closeActivePopover()
         let suspension = QuitPanelSuspension(panel: self.panel, transientWindows: [self.bannerPanel])
         self.bannerDismissTask?.cancel()
@@ -459,7 +469,6 @@ final class StatusItemController: NSObject {
         self.panel.makeKeyAndOrderFront(nil)
         self.clearInitialPanelFocus()
         self.placePanelRelativeToStatusButton(button, preserveHorizontalPosition: true)
-        self.suppressPanelScrollIndicators()
         self.schedulePanelStabilizationPasses(for: button)
         self.startGlobalMonitor()
         self.startLocalKeyMonitor()
@@ -475,9 +484,16 @@ final class StatusItemController: NSObject {
         self.panelStabilizationTask = nil
         self.stopGlobalMonitor()
         self.stopLocalKeyMonitor()
-        self.unloadPopoverContent()
+        let scope = self.warmHostScope
+        let host = self.panel.contentViewController as? NSHostingController<StatusItemPopoverRootView>
+        self.panel.contentViewController = nil
         self.viewModel.setPanelPresented(false)
         self.appViewModel.releaseTransientUICaches()
+        if let scope, let host {
+            self.warmPopoverHost.keepDetached(host, scope: scope)
+        } else {
+            self.warmPopoverHost.discard()
+        }
     }
 
     private func configurePanel() {
@@ -505,21 +521,26 @@ final class StatusItemController: NSObject {
         self.bannerPanel.contentViewController = nil
     }
 
-    private func ensurePopoverContent() {
-        if self.popoverHostingController == nil {
-            let hc = NSHostingController(rootView: self.popoverRootView)
-            hc.sizingOptions = [.standardBounds]
-            self.popoverHostingController = hc
-        } else {
-            self.popoverHostingController?.rootView = self.popoverRootView
-        }
-        self.panel.contentViewController = self.popoverHostingController
-        self.suppressPanelScrollIndicators()
+    private var warmHostScope: WarmHostScope? {
+        let model = self.appViewModel
+        // Only retain a light node dashboard. Large lists, sheets and external
+        // group icons can all have heavier state or independent work.
+        guard model.activeMenuTab == .proxy, !model.isAskingToQuit, !model.hasPresentedSheetContext,
+              self.panel.attachedSheet == nil, model.proxyGroups.count <= 48, model.proxyProvidersDetail.count <= 16,
+              model.proxyGroups.allSatisfy({ $0.icon.trimmedNonEmpty == nil }) else { return nil }
+        return WarmHostScope(controllerSession: model.controllerSessionID, profile: model.selectedConfigName,
+                             language: model.uiLanguage, appearance: model.appearanceMode, pinned: model.isPinned)
     }
 
-    private func unloadPopoverContent() {
-        self.panel.contentViewController = nil
-        self.popoverHostingController = nil
+    private func ensurePopoverContent() {
+        if let scope = self.warmHostScope, let cached = self.warmPopoverHost.take(scope: scope) {
+            self.panel.contentViewController = cached
+            return
+        }
+        self.warmPopoverHost.discard()
+        let host = NSHostingController(rootView: self.popoverRootView)
+        host.sizingOptions = [.standardBounds]
+        self.panel.contentViewController = host
     }
 
     private var popoverRootView: StatusItemPopoverRootView {
@@ -859,21 +880,20 @@ final class StatusItemController: NSObject {
         {
             let frame = NSRect(origin: origin, size: targetSize)
             self.panel.setFrame(frame, display: true, animate: false)
-            self.suppressPanelScrollIndicators()
             return
         }
 
         var newFrame = self.panel.frame
         newFrame.size = targetSize
         self.panel.setFrame(newFrame, display: true, animate: false)
-        self.suppressPanelScrollIndicators()
     }
 
     private func schedulePanelStabilizationPasses(for button: NSStatusBarButton) {
         self.panelStabilizationTask?.cancel()
         self.panelStabilizationTask = Task { @MainActor [weak self, weak button] in
-            for pass in 0..<11 {
-                try? await Task.sleep(nanoseconds: pass == 0 ? 16_000_000 : 40_000_000)
+            for pass in 0..<3 {
+                do { try await Task.sleep(nanoseconds: pass == 0 ? 16_000_000 : 40_000_000) }
+                catch { return }
 
                 guard
                     let self,
@@ -886,12 +906,8 @@ final class StatusItemController: NSObject {
                 if pass == 0 {
                     self.clearInitialPanelFocus()
                 }
-                if pass < 3 {
-                    self.refreshPopoverMaximumHeight()
-                    self.placePanelRelativeToStatusButton(button, preserveHorizontalPosition: true)
-                }
-
-                self.suppressPanelScrollIndicators()
+                self.refreshPopoverMaximumHeight()
+                self.placePanelRelativeToStatusButton(button, preserveHorizontalPosition: true)
             }
         }
     }
@@ -899,10 +915,6 @@ final class StatusItemController: NSObject {
     private func clearInitialPanelFocus() {
         guard !(self.panel.firstResponder is NSTextView), self.panel.firstResponder !== self.panel else { return }
         self.panel.makeFirstResponder(nil)
-    }
-
-    private func suppressPanelScrollIndicators() {
-        ScrollIndicatorPolicy.suppressRecursively(in: self.panel.contentView)
     }
 
     private func placePanelRelativeToStatusButton(_ button: NSStatusBarButton?, preserveHorizontalPosition: Bool) {

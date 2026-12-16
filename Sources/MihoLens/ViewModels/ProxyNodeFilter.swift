@@ -48,10 +48,20 @@ struct ProxyNodeFilter: Hashable {
         var all = Sections()
         var selected = Sections()
         var hasPositiveDelay = false
+        var typeFacts: [String?: (name: String?, matches: Bool)] = [:]
         for node in nodes {
             let rawType = typeForNode(node)
-            let type = Self.protocolName(rawType)
-            if let type, seen.insert(type).inserted { protocols.append(type) }
+            let facts: (name: String?, matches: Bool)
+            if let cached = typeFacts[rawType] {
+                facts = cached
+            } else {
+                let type = Self.protocolName(rawType)
+                let typeMatches = !query.isEmpty && (rawType?.localizedStandardContains(query) == true
+                    || type?.localizedStandardContains(query) == true)
+                facts = (type, typeMatches)
+                typeFacts[rawType] = facts
+                if let type, seen.insert(type).inserted { protocols.append(type) }
+            }
             if self.onlyAvailable {
                 let delay = delayForNode(node)
                 if !hasPositiveDelay, let delay, delay > 0 {
@@ -62,11 +72,10 @@ struct ProxyNodeFilter: Hashable {
                 }
                 if timedOut.contains(node) || (delay.map { $0 <= 0 } ?? hasPositiveDelay) { continue }
             }
-            guard query.isEmpty || node.localizedStandardContains(query) || rawType?.localizedStandardContains(query) == true
-                || type?.localizedStandardContains(query) == true else { continue }
+            guard query.isEmpty || facts.matches || node.localizedStandardContains(query) else { continue }
             let isFolded = query.isEmpty && folded.contains(node)
             all.append(node, folded: isFolded)
-            if let type, type == self.selectedProtocol { selected.append(node, folded: isFolded) }
+            if let type = facts.name, type == self.selectedProtocol { selected.append(node, folded: isFolded) }
         }
         let selection = self.selectedProtocol.flatMap { protocols.count >= 2 && seen.contains($0) ? $0 : nil }
         return Result(sections: selection == nil ? all : selected, protocols: protocols, selectedProtocol: selection)

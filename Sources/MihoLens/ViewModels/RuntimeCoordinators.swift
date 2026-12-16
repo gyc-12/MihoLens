@@ -54,6 +54,21 @@ final class ControllerSessionCoordinator {
     var startupRefreshTask: Task<Void, Never>?
     var settingsFeedbackClearTask: Task<Void, Never>?
     var coreVersionRefreshTask: Task<Void, Never>?
+    var coreVersionRead: CoreVersionRead?
+    var proxyProviderMetadata: ProxyProviderMetadata?
+
+    struct ProxyProviderMetadata {
+        let client: MihomoAPIService
+        let generation: Int
+        let providers: [String: ProviderDetail]
+    }
+
+    struct CoreVersionRead {
+        let id: UUID
+        let client: MihomoAPIService
+        // nil while the read is in flight; otherwise this is the earliest automatic retry.
+        var nextCheck: ContinuousClock.Instant?
+    }
 
     func invalidate() {
         id = UUID()
@@ -67,5 +82,7 @@ final class ControllerSessionCoordinator {
         settingsFeedbackClearTask = nil
         coreVersionRefreshTask?.cancel()
         coreVersionRefreshTask = nil
+        coreVersionRead = nil
+        proxyProviderMetadata = nil
     }
 }

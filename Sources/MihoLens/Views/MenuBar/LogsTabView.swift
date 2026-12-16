@@ -51,6 +51,7 @@ struct LogsTabView: TranslatingView {
             }
         }
         .onAppear { self.refreshData() }
+        .onDisappear { self.viewModel.cancelSearch() }
         .onChange(of: self.logsStore.errorLogs) { _ in self.refreshData() }
         .onChange(of: self.appViewModel.uiLanguage) { _ in self.refreshData() }
         .onChange(of: self.viewModel.selectedSources) { _ in self.refreshData() }
@@ -73,12 +74,11 @@ struct LogsTabView: TranslatingView {
     }
 
     private func refreshData() {
-        self.viewModel.updateVisibleLogs(
-            from: self.logsStore.errorLogs,
-            language: self.appViewModel.uiLanguage,
-            searchTextContent: { log in self.logSearchTextContent(for: log) },
-            normalizedLevel: { level in self.normalizedLogLevel(level) },
-            levelFilter: { level in self.logLevelFilter(level) })
+        let session = self.appViewModel.controllerSessionID
+        let language = self.appViewModel.uiLanguage
+        self.viewModel.scheduleVisibleLogs(from: self.logsStore.errorLogs, language: language) {
+            self.appViewModel.controllerSessionID == session && self.appViewModel.uiLanguage == language
+        }
     }
 
     func logsControlCard(filteredCount: Int, totalCount: Int) -> some View {
@@ -130,7 +130,7 @@ struct LogsTabView: TranslatingView {
         let copyLabel = isFiltered
             ? self.tr("ui.action.copy_filtered_logs", self.viewModel.matchingLogs.count)
             : self.tr("ui.action.copy_all_logs")
-        let copyDisabled = self.viewModel.matchingLogs.isEmpty
+        let copyDisabled = self.viewModel.isSearchPending || self.viewModel.matchingLogs.isEmpty
 
         return HStack(spacing: T.space6) {
             self.logsLevelFilterButtons
@@ -318,14 +318,7 @@ struct LogsTabView: TranslatingView {
     }
 
     func normalizedLogLevel(_ raw: String) -> String {
-        let lower = raw.trimmed.lowercased()
-        if lower.contains("error") || lower.contains("err") {
-            return "ERROR"
-        }
-        if lower.contains("warn") {
-            return "WARNING"
-        }
-        return "INFO"
+        LogSearchFormatting.normalizedLevel(raw)
     }
 
     func logSourcePresentation(_ source: AppLogSource) -> (label: String, color: Color) {
@@ -364,14 +357,7 @@ struct LogsTabView: TranslatingView {
     }
 
     func logLevelFilter(_ normalizedLevel: String) -> LogLevelFilter {
-        switch normalizedLevel {
-        case "ERROR":
-            .error
-        case "WARNING":
-            .warning
-        default:
-            .info
-        }
+        LogSearchFormatting.levelFilter(normalizedLevel)
     }
 
     func parseLogMessage(_ raw: String)
@@ -425,14 +411,6 @@ struct LogsTabView: TranslatingView {
         let captureRange = match.range(at: 1)
         guard captureRange.location != NSNotFound else { return nil }
         return nsText.substring(with: captureRange)
-    }
-
-    func logSearchTextContent(for log: AppErrorLogEntry) -> String {
-        let source = self.logSourcePresentation(log.source).label
-        let level = self.normalizedLogLevel(log.level)
-        let time = ValueFormatter.dateTime(log.timestamp)
-        let message = log.message
-        return "\(source) \(level) \(time) \(message)"
     }
 }
 

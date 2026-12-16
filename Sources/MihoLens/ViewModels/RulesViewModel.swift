@@ -120,7 +120,12 @@ final class RulesViewModel: ObservableObject {
     @Published var sortByHits: Bool = false
     @Published private(set) var output: PresentRulesOutput = .empty
 
-    init() {}
+    private let search = LatestSearchJob<PresentRulesOutput>()
+
+    private var query: RuleListQuery {
+        RuleListQuery(keyword: self.filterText.trimmed, typeFilter: self.typeFilter, policyFilter: self.policyFilter,
+                      customOnly: self.customOnly, groupByPolicy: self.groupByPolicy, sortByHits: self.sortByHits)
+    }
 
     var hasActiveFilters: Bool {
         !self.filterText.trimmed.isEmpty
@@ -138,33 +143,101 @@ final class RulesViewModel: ObservableObject {
 
     func updateVisibleRules(items: [RuleItem], providers: [String: ProviderDetail],
                             source: String = "", customLabel: String = "") {
-        let items = self.customOnly ? items.filter { $0.nativeEntry?.isCustom == true } : items
-        let policyOptions = self.makePolicyOptions(from: items)
-        let keyword = self.filterText.trimmed
-        let matchesSource = !keyword.isEmpty && source.localizedStandardContains(keyword)
-        let matchesCustom = !keyword.isEmpty && customLabel.localizedStandardContains(keyword)
-        let policyFilter = self.policyFilter
-        let typeFilter = self.typeFilter
-
-        let base: [RuleItem] = if keyword.isEmpty, policyFilter.isAll {
-            items
-        } else {
-            items.filter { rule in
-                guard policyFilter.isAll || rule.proxy.trimmedOrEmpty == policyFilter.name else { return false }
-                guard keyword.isEmpty || matchesSource || (matchesCustom && rule.nativeEntry?.isCustom == true)
-                    || rule.nativeEntry?.raw.localizedStandardContains(keyword) == true
-                    || (keyword.first == "#" && rule.nativeEntry.map { "#\($0.index + 1)" == keyword } == true)
-                    || rule.payload?.localizedStandardContains(keyword) == true
-                    || rule.type?.localizedStandardContains(keyword) == true
-                    || rule.proxy?.localizedStandardContains(keyword) == true else {
-                    return false
-                }
-                return true
-            }
+        self.search.cancel()
+        if let output = self.query.present(items: items, providers: providers, source: source, customLabel: customLabel) {
+            self.publish(output)
         }
+    }
 
-        let typeCounts = self.makeTypeCounts(from: base)
-        var filtered = typeFilter == .all ? base : base.filter { typeFilter.matches($0.type) }
+    @discardableResult
+    func scheduleVisibleRules(items: [RuleItem], providers: [String: ProviderDetail],
+                              source: String = "", customLabel: String = "",
+                              isCurrentSource: @escaping @MainActor () -> Bool = { true }) -> Task<Void, Never>? {
+        guard items.count >= 2_000 else {
+            self.updateVisibleRules(items: items, providers: providers, source: source, customLabel: customLabel)
+            return nil
+        }
+        let query = self.query
+        return self.search.submit({
+            query.present(items: items, providers: providers, source: source, customLabel: customLabel)
+        }, publish: { [weak self] output in
+            guard let self, self.query == query, isCurrentSource() else { return }
+            self.publish(output)
+        })
+    }
+
+    func cancelSearch(clearRows: Bool = false) {
+        self.search.cancel()
+        if clearRows && self.output != .empty { self.output = .empty }
+    }
+
+    private func publish(_ next: PresentRulesOutput) {
+        if !self.policyFilter.isAll, !next.policyOptions.contains(self.policyFilter) {
+            self.policyFilter = .all
+        }
+        if next != self.output { self.output = next }
+    }
+}
+
+private struct RuleListQuery: Equatable, Sendable {
+    let keyword: String
+    let typeFilter: RulesTypeFilter
+    let policyFilter: RulePolicyOption
+    let customOnly: Bool
+    let groupByPolicy: Bool
+    let sortByHits: Bool
+
+    func present(items: [RuleItem], providers: [String: ProviderDetail],
+                 source: String, customLabel: String) -> PresentRulesOutput? {
+        let keyword = self.keyword
+        let hasText = !keyword.isEmpty
+        let matchesSource = hasText && source.localizedStandardContains(keyword)
+        let matchesCustom = hasText && customLabel.localizedStandardContains(keyword)
+        let searchesLine = keyword.first == "#"
+
+        // Rule type and policy strings repeat across a large rule set. Classify
+        // and compare each distinct value once rather than reprocessing every row.
+        var policies: [String?: (name: String, matches: Bool)] = [:]
+        var types: [String?: (category: RulesTypeFilter, matches: Bool)] = [:]
+        var policyNames: Set<String> = []
+        var typeCounts: [RulesTypeFilter: Int] = [.all: 0]
+        var filtered: [RuleItem] = []
+        for (offset, rule) in items.enumerated() {
+            if offset.isMultiple(of: 128), Task.isCancelled { return nil }
+            let isCustom = rule.nativeEntry?.isCustom == true
+            guard !self.customOnly || isCustom else { continue }
+
+            let rawPolicy = rule.proxy
+            let policy: (name: String, matches: Bool)
+            if let cached = policies[rawPolicy] {
+                policy = cached
+            } else {
+                policy = (rawPolicy.trimmedOrEmpty, hasText && rawPolicy?.localizedStandardContains(keyword) == true)
+                policies[rawPolicy] = policy
+                if !policy.name.isEmpty { policyNames.insert(policy.name) }
+            }
+            guard policyFilter.isAll || policy.name == policyFilter.name else { continue }
+
+            let rawType = rule.type
+            let type: (category: RulesTypeFilter, matches: Bool)
+            if let cached = types[rawType] {
+                type = cached
+            } else {
+                type = (RulesTypeFilter.classify(rawType), hasText && rawType?.localizedStandardContains(keyword) == true)
+                types[rawType] = type
+            }
+
+            guard !hasText || matchesSource || (matchesCustom && isCustom) || type.matches || policy.matches
+                || rule.nativeEntry?.raw.localizedStandardContains(keyword) == true
+                || (searchesLine && rule.nativeEntry.map { "#\($0.index + 1)" == keyword } == true)
+                || rule.payload?.localizedStandardContains(keyword) == true else { continue }
+            typeCounts[.all, default: 0] += 1
+            typeCounts[type.category, default: 0] += 1
+            if typeFilter == .all || typeFilter == type.category { filtered.append(rule) }
+        }
+        let policyOptions = [RulePolicyOption.all] + policyNames.sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }.map { RulePolicyOption(name: $0) }
         if self.sortByHits {
             filtered = filtered.enumerated().sorted { lhs, rhs in
                 let a = lhs.element.statistics?.hitCount
@@ -174,29 +247,13 @@ final class RulesViewModel: ObservableObject {
             }.map(\.element)
         }
 
-        let next = PresentRulesOutput(
+        return PresentRulesOutput(
             rules: filtered,
             groups: self.groupByPolicy ? self.makeGroups(from: filtered) : [],
             hasEditableRows: filtered.contains { $0.nativeEntry != nil },
             providerLookup: self.makeProviderLookup(from: providers),
             policyOptions: policyOptions,
             typeCounts: typeCounts)
-
-        if !self.policyFilter.isAll, !next.policyOptions.contains(self.policyFilter) {
-            self.policyFilter = .all
-        }
-
-        if next != self.output {
-            self.output = next
-        }
-    }
-
-    private func makeTypeCounts(from rules: [RuleItem]) -> [RulesTypeFilter: Int] {
-        var counts: [RulesTypeFilter: Int] = [.all: rules.count]
-        for rule in rules {
-            counts[RulesTypeFilter.classify(rule.type), default: 0] += 1
-        }
-        return counts
     }
 
     private func makeGroups(from rules: [RuleItem]) -> [RuleGroup] {
@@ -210,12 +267,6 @@ final class RulesViewModel: ObservableObject {
                 ? lhs.rules.count > rhs.rules.count
                 : lhs.policy.localizedStandardCompare(rhs.policy) == .orderedAscending
         }
-    }
-
-    private func makePolicyOptions(from items: [RuleItem]) -> [RulePolicyOption] {
-        let names = Set(items.compactMap(\.proxy.trimmedNonEmpty))
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        return [.all] + names.map { RulePolicyOption(name: $0) }
     }
 
     private func makeProviderLookup(from providers: [String: ProviderDetail]) -> [String: ProviderDetail] {

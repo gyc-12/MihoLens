@@ -70,9 +70,16 @@ extension AppViewModel {
         providers.filter { self.shouldIncludeProxyProvider(named: $0.key, detail: $0.value) }
     }
 
-    func publishRuntimeProxyProviders(_ providers: [String: ProviderDetail]) {
-        self.proxyProvidersDetail = providers
-        self.providerProxyCount = providers.count
+    @discardableResult
+    func publishRuntimeProxyProviders(_ providers: [String: ProviderDetail]) -> Int {
+        if self.isPanelPresented, let client = self.apiClient {
+            self.controllerSession.proxyProviderMetadata = .init(
+                client: client, generation: self.proxyProviderPresentationGeneration, providers: providers)
+        }
+        let visible = self.visibleRuntimeProviders(providers)
+        self.proxyProvidersDetail = visible
+        self.providerProxyCount = visible.count
+        return visible.count
     }
 
     private func shouldIncludeProxyProvider(named key: String, detail: ProviderDetail) -> Bool {
@@ -134,9 +141,7 @@ extension AppViewModel {
         do {
             let proxies: ProviderSummary = try await client.request(.proxyProviders)
             guard checkpoint() else { return }
-            let visible = visibleRuntimeProviders(proxies.providers)
-            publishRuntimeProxyProviders(visible)
-            count += visible.count
+            count += self.publishRuntimeProxyProviders(proxies.providers)
         } catch {
             guard checkpoint() else { return }
             failures += 1
@@ -190,7 +195,7 @@ extension AppViewModel {
 
             guard !Task.isCancelled, !self.isProxyProviderSaving, generation == self.proxyProviderPresentationGeneration else { return }
             if let proxyProviders {
-                self.publishRuntimeProxyProviders(self.visibleRuntimeProviders(proxyProviders.providers))
+                self.publishRuntimeProxyProviders(proxyProviders.providers)
             }
             self.ruleProviders = ruleProviders.providers
             self.ruleItems = rules.rules

@@ -54,7 +54,6 @@ extension AppViewModel {
     private func bindMachineTarget(_ target: MachineTarget) async -> String? {
         self.isConfiguringConnectionTarget = true
         if !self.isRemoteTarget { self.localSettingsBeforeRemoteSwitch = self.currentEditableSettingsSnapshot() }
-        self.activatedTabRefreshGeneration += 1
         self.cancelProviderRefresh(reason: "superseded")
         self.invalidateControllerSession()
         let session = self.controllerSessionID

@@ -79,9 +79,17 @@ final class ProxyStore: ObservableObject {
         willSet { self.publishChangeIfNeeded(current: self.ruleProviders, next: newValue) }
     }
 
-    var ruleItems: [RuleItem] = [] {
-        willSet { self.publishChangeIfNeeded(current: self.ruleItems, next: newValue) }
-        didSet { self.ruleItemsRevision &+= 1 }
+    private var storedRuleItems: [RuleItem] = []
+    var ruleItems: [RuleItem] {
+        get { self.storedRuleItems }
+        set {
+            // An identical polling response must not invalidate a search of
+            // this snapshot, especially when no observable value changed.
+            guard self.storedRuleItems != newValue else { return }
+            self.objectWillChange.send()
+            self.storedRuleItems = newValue
+            self.ruleItemsRevision &+= 1
+        }
     }
 
     private(set) var ruleItemsRevision: UInt64 = 0

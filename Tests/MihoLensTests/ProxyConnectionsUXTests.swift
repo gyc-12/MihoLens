@@ -849,18 +849,208 @@ struct ProxyConnectionsUXTests {
         model.activeMenuTab = .proxy
         TestController.reply(.http(200, Data(#"{"providers":{}}"#.utf8)), to: "GET /providers/rules")
         TestController.reply(.http(200, Data(#"{"rules":[{"type":"MATCH","proxy":"DIRECT"}]}"#.utf8)), to: "GET /rules")
+
         model.setPanelVisibility(true)
         #expect(model.acquisition.mediumFrequencyTask != nil && model.acquisition.lowFrequencyTask != nil)
         #expect(Set(model.streamCoordinator.streamWebSocketTasks.keys) == ["connections", "memory", "traffic"])
-        let deadline = ContinuousClock.now + .seconds(3)
-        while model.ruleItems.isEmpty && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(model.ruleItems.count == 1)
-        #expect(TestController.calls.sorted() == ["GET /configs", "GET /providers/proxies", "GET /providers/rules",
-                                                  "GET /proxies", "GET /rules", "GET /version"])
+        await model.acquisition.activatedTabTask?.value
+        let firstOpen = TestController.calls
+        #expect(firstOpen.sorted() == ["GET /configs", "GET /providers/proxies", "GET /proxies", "GET /version"])
+        #expect(model.version == "test" && model.ruleItems.isEmpty)
+
         model.setPanelVisibility(false)
         #expect(model.acquisition.mediumFrequencyTask == nil && model.acquisition.lowFrequencyTask == nil)
+        #expect(model.acquisition.activatedTabTask == nil)
+        model.setPanelVisibility(true)
+        await model.acquisition.activatedTabTask?.value
+        let reopened = Array(TestController.calls.dropFirst(firstOpen.count))
+        #expect(reopened.sorted() == ["GET /configs", "GET /providers/proxies", "GET /proxies"])
+
+        model.setActiveMenuTab(.rules)
+        await model.acquisition.activatedTabTask?.value
+        let rulesTab = TestController.calls.dropFirst(firstOpen.count + reopened.count)
+        #expect(rulesTab.sorted() == ["GET /providers/rules", "GET /rules"])
+        #expect(model.ruleItems.count == 1)
+
+        model.setPanelVisibility(false)
+        model.setActiveMenuTab(.proxy)
+        #expect(model.acquisition.activatedTabTask == nil)
+    }
+
+    @Test func periodicProviderReadsAreSeparatedFromFastNodeRefresh() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.activeMenuTab = .proxy
+        model.isPanelPresented = true
+        let initial = Data(#"{"providers":{"Fixture":{"name":"Fixture","vehicleType":"HTTP","proxies":[{"name":"Provider node","type":"Trojan"}]}}}"#.utf8)
+        let updated = Data(#"{"providers":{"Fixture":{"name":"Fixture","vehicleType":"HTTP","proxies":[{"name":"Provider node","type":"SS"}]}}}"#.utf8)
+        TestController.reply(.http(200, initial), to: "GET /providers/proxies")
+        await model.refreshFromAPI(includeSlowCalls: true)
+        #expect(TestController.calls.filter { $0 == "GET /providers/proxies" }.count == 1)
+        #expect(model.proxyNodeTypes["Provider node"] == "Trojan")
+
+        TestController.reply(.http(200, updated), to: "GET /providers/proxies")
+        let earlier = TestController.calls.count
+        await model.refreshMediumFrequency(includeProxyProviderMetadata: false)
+        #expect(TestController.calls.dropFirst(earlier).sorted() == ["GET /configs", "GET /proxies"])
+        #expect(model.proxyNodeTypes["Provider node"] == "Trojan")
+
+        let later = TestController.calls.count
+        await model.refreshLowFrequency()
+        #expect(Array(TestController.calls.dropFirst(later)) == ["GET /providers/proxies"])
+        await model.refreshMediumFrequency(includeProxyProviderMetadata: false)
+        #expect(model.proxyNodeTypes["Provider node"] == "SS")
+
+        model.setPanelVisibility(false)
+        #expect(model.controllerSession.proxyProviderMetadata == nil)
+        let afterClose = TestController.calls.count
+        await model.refreshLowFrequency()
+        #expect(TestController.calls.count == afterClose)
+    }
+
+    @Test func closingRulesPanelCancelsItsInFlightRefresh() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.isLatestAppReleaseCheckInFlight = true
+        model.activeMenuTab = .rules
+        TestController.reply(.http(200, Data(#"{"providers":{}}"#.utf8)), to: "GET /providers/rules")
+        TestController.reply(.hold, to: "GET /rules")
+
+        model.setPanelVisibility(true)
+        let activation = try #require(model.acquisition.activatedTabTask)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !TestController.state.withLock({ $0.held != nil }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(TestController.state.withLock { $0.held != nil })
+        model.setPanelVisibility(false)
+        await activation.value
+        #expect(activation.isCancelled && model.acquisition.activatedTabTask == nil)
+        #expect(model.ruleItems.isEmpty)
+        #expect(!TestController.calls.contains("GET /providers/proxies"))
+
+        TestController.reply(.http(200, Data(#"{"rules":[{"type":"MATCH","proxy":"DIRECT"}]}"#.utf8)), to: "GET /rules")
+        model.setPanelVisibility(true)
+        await model.acquisition.activatedTabTask?.value
+        #expect(model.ruleItems.count == 1)
+    }
+
+    @Test func delayedVersionDoesNotDelayNodeAndSettingsPresentation() async throws {
+        let env = try environment()
+        let model = env.model
+        defer {
+            model.cancelOwnedTasks()
+            env.clean()
+        }
+        model.isLatestAppReleaseCheckInFlight = true
+        model.activeMenuTab = .proxy
+        model.apiStatus = .unknown
+        TestController.reply(.hold, to: "GET /version")
+        TestController.reply(.http(200, Data(#"{"ipv6":true}"#.utf8)), to: "GET /configs")
+        TestController.reply(.http(200, Data(#"{"proxies":{"Test Group":{"name":"Test Group","type":"Selector","now":"DIRECT","all":["DIRECT"]}}}"#.utf8)),
+                             to: "GET /proxies")
+
+        model.setPanelVisibility(true)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while (!model.settingsIPv6 || model.proxyGroups.isEmpty
+                || !TestController.state.withLock({ $0.held != nil })) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.settingsIPv6)
+        #expect(model.proxyGroups.first?.name == "Test Group")
+        #expect(model.apiStatus == .healthy)
+        #expect(model.version == "-")
+        try #require(TestController.state.withLock { $0.held != nil })
+        TestController.releaseHeldRequest(status: 200, data: Data(#"{"version":"checked"}"#.utf8))
+        await model.acquisition.activatedTabTask?.value
+        #expect(model.version == "checked")
+    }
+
+    @Test func coreVersionChecksExpireAndScopeToControllerSession() async throws {
+        let env = try environment()
+        defer { env.model.cancelOwnedTasks(); env.clean() }
+        let model = env.model
+        let versionRequests = { TestController.calls.filter { $0 == "GET /version" }.count }
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "test" && versionRequests() == 1)
+
+        TestController.reply(.http(200, Data(#"{"version":"changed"}"#.utf8)), to: "GET /version")
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "test" && versionRequests() == 1)
+        model.controllerSession.coreVersionRead?.nextCheck = ContinuousClock.now - .seconds(1)
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "changed" && versionRequests() == 2)
+
+        TestController.reply(.http(200, Data(#"{"version":"manual"}"#.utf8)), to: "GET /version")
+        await model.refreshFromAPI(includeSlowCalls: true, forceVersionCheck: true)
+        #expect(model.version == "manual" && versionRequests() == 3)
+
+        model.invalidateControllerSession()
+        TestController.reply(.http(200, Data(#"{"version":"new-process"}"#.utf8)), to: "GET /version")
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "new-process" && versionRequests() == 4)
+
+        let remote = RemoteMachine(name: "Fixture", host: "127.0.0.1", port: 2)
+        model.cancelPolling()
+        model.invalidateControllerSession()
+        model.remoteMachineStore.addMachine(remote)
+        model.remoteMachineStore.selectTarget(.remote(remote))
+        model.controller = remote.controllerAddress
+        model.lastSyncedEditableSettings = nil
+        TestController.reply(.http(200, Data(#"{"version":"new-target"}"#.utf8)), to: "GET /version")
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "new-target" && versionRequests() == 5)
+        #expect(model.remoteMachineStore.machineStatuses[remote.id] == .connected(version: "new-target"))
+    }
+
+    @Test func supersededCoreVersionDoesNotOverwriteTheNewController() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        TestController.reply(.afterTargetChange(Data(#"{"version":"old-controller"}"#.utf8), {
+            model.cancelPolling()
+            model.invalidateControllerSession()
+            model.controller = "127.0.0.1:2"
+            model.ensureAPIClient()
+        }), to: "GET /version")
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "-")
+        TestController.reply(.http(200, Data(#"{"version":"other-controller"}"#.utf8)), to: "GET /version")
+        await model.refreshFromAPI(includeSlowCalls: false)
+        #expect(model.version == "other-controller")
+    }
+
+    @Test func automaticAppReleaseChecksBackOffButManualChecksDoNot() async throws {
+        let env = try environment()
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let release = try JSONDecoder().decode(AppReleaseInfo.self, from:
+            Data(#"{"tag_name":"v9.0.0","html_url":"https://example.invalid/releases/9","draft":false,"prerelease":false}"#.utf8))
+        let start = ContinuousClock.now
+        var calls = 0
+        let success: (String) async throws -> AppReleaseInfo = { _ in
+            calls += 1
+            return release
+        }
+        let failure: (String) async throws -> AppReleaseInfo = { _ in
+            calls += 1
+            throw URLError(.notConnectedToInternet)
+        }
+
+        await model.refreshLatestAppRelease(force: false, now: start, fetch: success)
+        await model.refreshLatestAppRelease(force: false, now: start + .seconds(1), fetch: success)
+        await model.refreshLatestAppRelease(force: false, now: start + .seconds(6 * 60 * 60 - 1), fetch: success)
+        #expect(calls == 1 && model.availableAppUpdate == release)
+        let afterSuccess = start + .seconds(6 * 60 * 60)
+        await model.refreshLatestAppRelease(force: false, now: afterSuccess, fetch: failure)
+        await model.refreshLatestAppRelease(force: false, now: afterSuccess + .seconds(299), fetch: success)
+        #expect(calls == 2 && model.availableAppUpdate == release)
+        await model.refreshLatestAppRelease(force: false, now: afterSuccess + .seconds(300), fetch: success)
+        #expect(calls == 3)
+        await model.refreshLatestAppRelease(now: afterSuccess + .seconds(301), fetch: success)
+        #expect(calls == 4)
     }
 
     @Test func networkBounceRestoresOnlyRequiredPolling() async throws {
@@ -1110,12 +1300,12 @@ struct ProxyConnectionsUXTests {
         #expect(model.isRemoteTarget && store.sessionID != beforeRemote && store.closedConnections.isEmpty)
         let frame = try JSONEncoder().encode(["connections": [connection("old")]])
         model.isPanelPresented = true
-        model.handleConnectionsPayload(frame, targetID: local)
+        await model.handleConnectionsPayload(frame, targetID: local)
         #expect(store.connections.isEmpty)
-        model.handleConnectionsPayload(frame, targetID: model.currentTrafficStatsTargetID)
+        await model.handleConnectionsPayload(frame, targetID: model.currentTrafficStatsTargetID)
         while model.acquisition.decoding { await Task.yield() }
         #expect(store.connectionsCount == 1 && store.closedConnections.isEmpty)
-        model.handleConnectionsPayload(Data("{}".utf8), targetID: model.currentTrafficStatsTargetID)
+        await model.handleConnectionsPayload(Data("{}".utf8), targetID: model.currentTrafficStatsTargetID)
         while model.acquisition.decoding { await Task.yield() }
         #expect(!store.hasLiveSnapshot && store.connectionsCount == 1 && store.closedConnections.isEmpty)
     }
@@ -2130,6 +2320,29 @@ extension ProxyConnectionsUXTests {
         }
     }
 
+    @Test func scrollIndicatorGuardTouchesOnlyItsOwnScrollView() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 160),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let outer = try #require(window.contentView)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 150, height: 150))
+        let sibling = NSScrollView(frame: NSRect(x: 160, y: 0, width: 150, height: 150))
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 320))
+        let marker = PanelScrollIndicatorGuard.Marker()
+        scroll.documentView = document
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        sibling.hasVerticalScroller = true
+        outer.addSubview(scroll)
+        outer.addSubview(sibling)
+        document.addSubview(marker)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(!scroll.hasVerticalScroller && !scroll.hasHorizontalScroller)
+        #expect(sibling.hasVerticalScroller)
+    }
+
     @Test(arguments: [420.0, 640.0])
     func dailyTabSwitchRemembersEachPageIndependently(height: Double) async throws {
         _ = NSApplication.shared
@@ -2154,11 +2367,14 @@ extension ProxyConnectionsUXTests {
         let panel = OffscreenPanel(content, size: size)
         defer { panel.close() }
         let first = try await panel.settle()
+        #expect(!first.hasVerticalScroller && !first.hasHorizontalScroller)
         panel.scroll(first, to: 250)
         let system = try await panel.settle()
         try #require(abs(system.documentVisibleRect.minY - 250) < 2)
         model.setActiveMenuTab(.proxy)
         let proxy = try await panel.settle()
+        #expect(proxy !== first)
+        #expect(!proxy.hasVerticalScroller && !proxy.hasHorizontalScroller)
         #expect(abs(proxy.documentVisibleRect.minY) < 2)
         panel.scroll(proxy, to: 180)
         let scrolled = try await panel.settle()

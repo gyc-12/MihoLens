@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 @MainActor
 enum ScrollIndicatorPolicy {
@@ -24,12 +25,48 @@ enum ScrollIndicatorPolicy {
         return scrollViews
     }
 
-    private static func suppress(for scrollView: NSScrollView) {
-        scrollView.hasVerticalScroller = false
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
-        scrollView.verticalScroller?.isHidden = true
-        scrollView.horizontalScroller?.isHidden = true
+    static func suppress(for scrollView: NSScrollView) {
+        if scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = false }
+        if scrollView.hasHorizontalScroller { scrollView.hasHorizontalScroller = false }
+        if !scrollView.autohidesScrollers { scrollView.autohidesScrollers = true }
+        if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+        if let scroller = scrollView.verticalScroller, !scroller.isHidden { scroller.isHidden = true }
+        if let scroller = scrollView.horizontalScroller, !scroller.isHidden { scroller.isHidden = true }
+    }
+}
+
+/// Keep the AppKit fallback local to each SwiftUI scroll view, including one
+/// recreated after changing tabs. It never searches the rest of the panel.
+struct PanelScrollIndicatorGuard: NSViewRepresentable {
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ view: Marker, context: Context) { view.scheduleSuppression() }
+
+    final class Marker: NSView {
+        private var scheduled = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleSuppression()
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            scheduleSuppression()
+        }
+
+        func scheduleSuppression() {
+            guard window != nil, !scheduled else { return }
+            scheduled = true
+            // SwiftUI can configure the scrollers while attaching its document view.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                guard self.window != nil, let scroll = self.enclosingScrollView else { return }
+                ScrollIndicatorPolicy.suppress(for: scroll)
+            }
+        }
     }
 }

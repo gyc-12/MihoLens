@@ -11,6 +11,21 @@ struct RulesTabView: TranslatingView {
     @State private var groupExpansion = RulesGroupExpansionState()
     @FocusState private var isSearchFocused: Bool
 
+    private struct SearchScope: Equatable {
+        let controller: UUID
+        let profile: String
+        let documentRevision: UInt64
+        let runtimeRevision: UInt64
+        let navigationIDs: Set<String>
+        let language: AppLanguage
+    }
+
+    private var searchScope: SearchScope {
+        SearchScope(controller: self.appViewModel.controllerSessionID, profile: self.appViewModel.selectedConfigName,
+                    documentRevision: self.appViewModel.nativeRuleDocumentRevision, runtimeRevision: self.proxyStore.ruleItemsRevision,
+                    navigationIDs: self.appViewModel.ruleNavigationIDs, language: self.appViewModel.uiLanguage)
+    }
+
     private var hasActiveFilters: Bool {
         self.viewModel.hasActiveFilters || !self.appViewModel.ruleNavigationIDs.isEmpty
     }
@@ -68,7 +83,17 @@ struct RulesTabView: TranslatingView {
             self.appViewModel.scheduleNativeSnapshot()
             self.refreshData()
         }
-        .onChange(of: self.appViewModel.selectedConfigName) { _ in self.appViewModel.scheduleNativeSnapshot() }
+        .onDisappear { self.viewModel.cancelSearch() }
+        .onChange(of: self.appViewModel.selectedConfigName) { _ in
+            self.viewModel.cancelSearch(clearRows: true)
+            self.appViewModel.scheduleNativeSnapshot()
+            self.refreshData()
+        }
+        .onChange(of: self.appViewModel.controllerSessionID) { _ in
+            self.viewModel.cancelSearch(clearRows: true)
+            self.refreshData()
+        }
+        .onChange(of: self.appViewModel.uiLanguage) { _ in self.refreshData() }
         .onChange(of: self.viewModel.customOnly) { _ in self.groupExpansion.resetFilterOverrides(); self.refreshData() }
         .onChange(of: self.appViewModel.nativeRulesPresentationCache?.key) { _ in self.refreshData() }
         .onChange(of: self.proxyStore.ruleProviders) { _ in self.refreshData() }
@@ -180,10 +205,13 @@ struct RulesTabView: TranslatingView {
 
     private func refreshData() {
         if self.appViewModel.isRemoteTarget { self.viewModel.customOnly = false }
-        self.viewModel.updateVisibleRules(
-            items: self.sourceItems.filter { self.appViewModel.ruleNavigationIDs.isEmpty || self.appViewModel.ruleNavigationIDs.contains($0.id) },
+        let items = self.sourceItems
+        let scope = self.searchScope
+        self.viewModel.scheduleVisibleRules(
+            items: scope.navigationIDs.isEmpty ? items : items.filter { scope.navigationIDs.contains($0.id) },
             providers: self.proxyStore.ruleProviders, source: self.searchSource,
-            customLabel: self.tr("ui.native_rule.custom_short"))
+            customLabel: self.tr("ui.native_rule.custom_short")
+        ) { self.searchScope == scope }
     }
 
     private var searchSource: String {
@@ -210,6 +238,7 @@ struct RulesTabView: TranslatingView {
                             self.ruleTypeChip(filter)
                         }
                     }
+                    .background { PanelScrollIndicatorGuard() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -390,7 +419,9 @@ struct RulesTabView: TranslatingView {
             isLoading: self.proxyStore.isRuleProvidersRefreshing)
         {
             self.appViewModel.scheduleNativeSnapshot()
-            if self.appViewModel.isRuntimeRunning { await self.appViewModel.refreshProvidersAndRules() }
+            if self.appViewModel.isRuntimeRunning {
+                await self.appViewModel.refreshProvidersAndRules(includeProxyProviders: false)
+            }
         }
         .help(self.tr("ui.rules.refresh_help"))
         .opacity(self.proxyStore.isRuleProvidersRefreshing ? 0.6 : 1)

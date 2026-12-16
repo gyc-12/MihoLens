@@ -226,7 +226,7 @@ struct ProxyTrafficOverviewSection: TranslatingView {
             self.statisticsButton
             if isRemote {
                 Button(self.tr("ui.action.refresh")) {
-                    Task { await self.appViewModel.refreshFromAPI(includeSlowCalls: true) }
+                    Task { await self.appViewModel.refreshFromAPI(includeSlowCalls: true, forceVersionCheck: true) }
                 }
                 .appBorderedButtonStyle()
                 .controlSize(.small)

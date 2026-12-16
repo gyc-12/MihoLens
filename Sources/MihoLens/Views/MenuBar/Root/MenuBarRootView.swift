@@ -156,6 +156,7 @@ struct MenuBarRootView: TranslatingView {
 
             ScrollView(.vertical) {
                 self.measuredTabContent(for: self.rootViewModel.currentTab)
+                    .background { PanelScrollIndicatorGuard() }
                     .background {
                         if let position = self.tabScrollOffsets[self.rootViewModel.currentTab] {
                             PanelScrollCheckpoint(position: position)
@@ -192,7 +193,6 @@ struct MenuBarRootView: TranslatingView {
             .onAppear {
                 self.setCurrentTabWithoutAnimation(self.appViewModel.activeMenuTab)
                 self.appViewModel.setActiveMenuTab(self.rootViewModel.currentTab)
-                self.refreshDerivedData(for: self.rootViewModel.currentTab)
                 self.rootViewModel.updateFilteredProxyGroups(
                     from: self.proxyStore.proxyGroups,
                     hideHiddenGroups: self.hideHiddenProxyGroups,
@@ -202,13 +202,11 @@ struct MenuBarRootView: TranslatingView {
             .onChange(of: self.rootViewModel.currentTab) { tab in
                 self.currentTabContentHeight = 0
                 self.appViewModel.setActiveMenuTab(tab)
-                self.refreshDerivedData(for: tab)
             }
             .onChange(of: self.appViewModel.activeMenuTab) { tab in
                 guard self.rootViewModel.currentTab != tab else { return }
                 self.setCurrentTabWithoutAnimation(tab)
                 self.currentTabContentHeight = 0
-                self.refreshDerivedData(for: tab)
             }
             .onChange(of: resolvedPanelHeight) { _ in
                 publishPreferredPanelHeight()
@@ -299,12 +297,4 @@ struct MenuBarRootView: TranslatingView {
                 y: T.Shadow.standard.y)
     }
 
-    func refreshDerivedData(for tab: RootTab) {
-        switch tab {
-        case .proxy:
-            Task { await self.appViewModel.refreshSystemProxyHelperRuntimeSnapshot() }
-        case .system, .rules, .connections, .logs:
-            break
-        }
-    }
 }

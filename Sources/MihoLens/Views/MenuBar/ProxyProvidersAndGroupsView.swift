@@ -681,6 +681,7 @@ struct FoldableNodesList<Row: View>: View {
                             self.protocolChip(nil, selection: result.selectedProtocol)
                             ForEach(result.protocols, id: \.self) { self.protocolChip($0, selection: result.selectedProtocol) }
                         }
+                        .background { PanelScrollIndicatorGuard() }
                     }
                 }
             }
@@ -690,6 +691,7 @@ struct FoldableNodesList<Row: View>: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         self.rows(result.sections)
+                            .background { PanelScrollIndicatorGuard() }
                             .background {
                                 if self.filter == ProxyNodeFilter() {
                                     PanelScrollCheckpoint(position: self.unfilteredPosition)

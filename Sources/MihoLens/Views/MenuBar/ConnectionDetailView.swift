@@ -41,7 +41,10 @@ struct ConnectionDetailView: TranslatingView {
         .onAppear {
             self.appViewModel.scheduleNativeSnapshot()
             if self.appViewModel.isRuntimeRunning {
-                Task { await self.appViewModel.refreshProxyGroups(); await self.appViewModel.refreshProvidersAndRules() }
+                Task {
+                    await self.appViewModel.refreshProxyGroups()
+                    await self.appViewModel.refreshProvidersAndRules(includeProxyProviders: false)
+                }
             }
         }
     }

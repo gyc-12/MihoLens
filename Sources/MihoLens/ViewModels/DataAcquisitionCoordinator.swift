@@ -32,6 +32,7 @@ final class DataAcquisitionCoordinator {
     private(set) var decoding = false
     var mediumFrequencyTask: Task<Void, Never>?
     var lowFrequencyTask: Task<Void, Never>?
+    var activatedTabTask: Task<Void, Never>?
 
     private var policy: DataAcquisitionPolicy?
 
@@ -64,8 +65,10 @@ final class DataAcquisitionCoordinator {
         policy = nil
         mediumFrequencyTask?.cancel()
         lowFrequencyTask?.cancel()
+        activatedTabTask?.cancel()
         mediumFrequencyTask = nil
         lowFrequencyTask = nil
+        activatedTabTask = nil
     }
 
     func invalidateFrames(collector: TrafficStatisticsCollector) {

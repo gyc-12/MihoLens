@@ -18,7 +18,7 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
     }
 
     private struct Connection: Decodable {
-        struct Metadata: Decodable {
+        struct Metadata: Decodable, Hashable {
             let host: String?
             let sniffHost: String?
             let destinationIP: String?
@@ -46,12 +46,40 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
             }
         }
 
-        var outbound: TrafficOutboundKind? {
-            switch self.chains?.first?.trimmed.uppercased() {
-            case "DIRECT", "PASS": .direct
-            case "REJECT", "REJECT-DROP": nil
-            default: .proxy
+    }
+
+    private struct AttributionSource: Hashable {
+        let firstHop: String?
+        let metadata: Connection.Metadata?
+    }
+
+    private struct Attribution {
+        let app: String
+        let path: String
+        let domain: String
+        let outbound: TrafficOutboundKind
+
+        init?(_ source: AttributionSource, appNamesByPath: inout [String: String]) {
+            switch source.firstHop?.trimmed.uppercased() {
+            case "DIRECT", "PASS": self.outbound = .direct
+            case "REJECT", "REJECT-DROP": return nil
+            default: self.outbound = .proxy
             }
+            let metadata = source.metadata
+            self.path = metadata?.processPath?.trimmed ?? ""
+            if let process = metadata?.process.trimmedNonEmpty {
+                self.app = process
+            } else if self.path.isEmpty {
+                self.app = ""
+            } else if let cached = appNamesByPath[self.path] {
+                self.app = cached
+            } else {
+                let name = URL(fileURLWithPath: self.path).lastPathComponent
+                self.app = name
+                if appNamesByPath.count < 128 { appNamesByPath[self.path] = name }
+            }
+            let host = metadata?.host.trimmedNonEmpty ?? metadata?.sniffHost.trimmedNonEmpty ?? metadata?.destinationIP.trimmedNonEmpty ?? ""
+            self.domain = host.lowercased()
         }
     }
 
@@ -87,6 +115,15 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
 
     func enqueue(_ payload: Data, targetID: String, now: Date = Date()) {
         self.queue.async { self.ingest(payload, targetID: targetID, now: now) }
+    }
+
+    func recordAndWait(_ payload: Data, targetID: String, now: Date = Date()) async {
+        await withCheckedContinuation { continuation in
+            self.queue.async {
+                self.ingest(payload, targetID: targetID, now: now)
+                continuation.resume()
+            }
+        }
     }
 
     func processFrame(_ payload: Data, targetID: String, now: Date, record: Bool,
@@ -184,6 +221,10 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
         let bucket = Int64(TrafficStatisticsRange.day.bucketStart(for: now, calendar: self.calendar).timeIntervalSince1970)
         var next: [String: Counters] = [:]
         next.reserveCapacity(connections.count)
+        // Reuse attribution only within the frame for identical input. Sniffed
+        // host, process or outbound changes take effect in the very next sample.
+        var attributionCache: [AttributionSource: Attribution?] = [:]
+        var appNamesByPath: [String: String] = [:]
         for connection in connections where next[connection.id] == nil {
             var previous = prior?[connection.id]
             if let start = connection.start, let known = previous?.start, start != known { previous = nil }
@@ -191,19 +232,23 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
             let download = max(0, connection.download ?? previous?.download ?? 0)
             next[connection.id] = Counters(start: connection.start ?? previous?.start, upload: upload, download: download)
             if rebase { continue }
-            guard let outbound = connection.outbound else { continue }
             let deltaUp = upload >= (previous?.upload ?? 0) ? upload - (previous?.upload ?? 0) : upload
             let deltaDown = download >= (previous?.download ?? 0) ? download - (previous?.download ?? 0) : download
             guard deltaUp > 0 || deltaDown > 0 || previous == nil else { continue }
 
-            let metadata = connection.metadata
-            let path = metadata?.processPath?.trimmed ?? ""
-            let app = metadata?.process.trimmedNonEmpty ?? (path.isEmpty ? "" : URL(fileURLWithPath: path).lastPathComponent)
-            let domain = metadata?.host.trimmedNonEmpty ?? metadata?.sniffHost.trimmedNonEmpty ?? metadata?.destinationIP.trimmedNonEmpty ?? ""
-            let key = TrafficUsageEntry.Key(targetID: targetID, bucketTimestamp: bucket, appName: app,
-                                           domain: domain.lowercased(), outbound: outbound)
+            let source = AttributionSource(firstHop: connection.chains?.first, metadata: connection.metadata)
+            let attribution: Attribution?
+            if let cached = attributionCache[source] {
+                attribution = cached
+            } else {
+                attribution = Attribution(source, appNamesByPath: &appNamesByPath)
+                if attributionCache.count < 256 { attributionCache.updateValue(attribution, forKey: source) }
+            }
+            guard let attribution else { continue }
+            let key = TrafficUsageEntry.Key(targetID: targetID, bucketTimestamp: bucket, appName: attribution.app,
+                                           domain: attribution.domain, outbound: attribution.outbound)
             var entry = self.pending[key] ?? TrafficUsageEntry(key: key, appPath: "", upload: 0, download: 0, connHits: 0)
-            if !path.isEmpty { entry.appPath = path }
+            if !attribution.path.isEmpty { entry.appPath = attribution.path }
             entry.upload += deltaUp
             entry.download += deltaDown
             if previous == nil { entry.connHits += 1 }

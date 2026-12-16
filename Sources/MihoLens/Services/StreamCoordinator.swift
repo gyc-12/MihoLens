@@ -29,7 +29,7 @@ final class StreamCoordinator {
     func start(
         key: String,
         makeWebSocket: @escaping () throws -> URLSessionWebSocketTask,
-        onPayload: @escaping (Data) -> Void,
+        onPayload: @escaping (Data) async -> Void,
         normalizePayload: @escaping (URLSessionWebSocketTask.Message) -> Data?)
     {
         self.cancel(key: key, resetReconnectState: false)
@@ -87,50 +87,45 @@ final class StreamCoordinator {
 
     private func receiveLoop(
         key: String,
-        onPayload: @escaping (Data) -> Void,
+        onPayload: @escaping (Data) async -> Void,
         normalizePayload: @escaping (URLSessionWebSocketTask.Message) -> Data?,
         restart: @escaping () -> Void) async
     {
-        while !Task.isCancelled {
-            guard let ws = streamWebSocketTasks[key] else { return }
+        guard let ws = streamWebSocketTasks[key] else { return }
+        do {
+            try await Self.consumeMessages(receive: { try await ws.receive() }, normalize: normalizePayload) { payload in
+                self.markPayloadReceived(for: key)
+                await onPayload(payload)
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            let errorMessage = error.localizedDescription
+            self.onDisconnect(key, errorMessage, self.shouldLogDisconnect(key: key, message: errorMessage))
+            self.streamWebSocketTasks[key]?.cancel(with: .goingAway, reason: nil)
+            self.streamWebSocketTasks[key] = nil
 
-            let message: URLSessionWebSocketTask.Message
-            do {
-                message = try await ws.receive()
-            } catch {
-                if Task.isCancelled {
+            while !Task.isCancelled {
+                let delay = self.shouldReconnect() ? self.nextReconnectDelayNanoseconds(for: key) : self.maxDelayNanoseconds
+                do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                guard !Task.isCancelled else { return }
+                if self.shouldReconnect() {
+                    restart()
                     return
                 }
-
-                let errorMessage = error.localizedDescription
-                self.onDisconnect(key, errorMessage, self.shouldLogDisconnect(key: key, message: errorMessage))
-                self.streamWebSocketTasks[key]?.cancel(with: .goingAway, reason: nil)
-                self.streamWebSocketTasks[key] = nil
-
-                while !Task.isCancelled {
-                    let delay = self.shouldReconnect()
-                        ? self.nextReconnectDelayNanoseconds(for: key)
-                        : self.maxDelayNanoseconds
-                    do {
-                        try await Task.sleep(nanoseconds: delay)
-                    } catch {
-                        return
-                    }
-                    if Task.isCancelled {
-                        return
-                    }
-                    if self.shouldReconnect() {
-                        restart()
-                        return
-                    }
-                }
-                return
             }
+        }
+    }
 
+    /// Request the next message only after the previous handler acknowledges it.
+    static func consumeMessages(
+        receive: () async throws -> URLSessionWebSocketTask.Message,
+        normalize: (URLSessionWebSocketTask.Message) -> Data?,
+        handle: (Data) async -> Void) async throws
+    {
+        while !Task.isCancelled {
+            let message = try await receive()
             guard !Task.isCancelled else { return }
-            guard let payload = normalizePayload(message) else { continue }
-            self.markPayloadReceived(for: key)
-            onPayload(payload)
+            if let payload = normalize(message) { await handle(payload) }
         }
     }
 

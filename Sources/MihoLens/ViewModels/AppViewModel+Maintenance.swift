@@ -18,6 +18,7 @@ extension AppViewModel {
         let session = controllerSessionID
         controllerSession.coreVersionRefreshTask?.cancel()
         controllerSession.coreVersionRefreshTask = nil
+        controllerSession.coreVersionRead = nil
 
         self.coreUpgradeFeedbackClearTask?.cancel()
         self.coreUpgradeFeedbackClearTask = nil
@@ -158,13 +159,36 @@ extension AppViewModel {
             }
             do {
                 try await Task.sleep(for: .milliseconds(750))
-                guard self?.isCurrentControllerSession(session) == true else { return }
-                let info: VersionInfo = try await client.request(.version)
                 guard let self, self.isCurrentControllerSession(session) else { return }
-                self.version = info.version
+                await self.refreshCoreVersion(client: client, force: true)
             } catch {
                 // A periodic refresh can still update the version if the core is restarting.
             }
+        }
+    }
+
+    func refreshCoreVersion(client: MihomoAPIService, force: Bool = false) async {
+        guard !Task.isCancelled, !self.isCoreUpgradeInFlight, self.apiClient === client else { return }
+        if let current = controllerSession.coreVersionRead, current.client === client {
+            guard let nextCheck = current.nextCheck, force || ContinuousClock.now >= nextCheck else { return }
+        }
+        let id = UUID()
+        controllerSession.coreVersionRead = .init(id: id, client: client)
+        defer {
+            if controllerSession.coreVersionRead?.id == id, controllerSession.coreVersionRead?.nextCheck == nil {
+                controllerSession.coreVersionRead = nil
+            }
+        }
+
+        let info: VersionInfo? = try? await client.request(.version)
+        guard !Task.isCancelled, controllerSession.coreVersionRead?.id == id, self.apiClient === client else { return }
+        controllerSession.coreVersionRead?.nextCheck = ContinuousClock.now + .seconds(info == nil ? 4 : 60)
+        guard let info else { return }
+        if self.version != info.version { self.version = info.version }
+        if case let .remote(machine) = self.remoteMachineStore.activeTarget,
+           let status = self.remoteMachineStore.machineStatuses[machine.id],
+           status.isConnected, status != .connected(version: info.version) {
+            self.remoteMachineStore.machineStatuses[machine.id] = .connected(version: info.version)
         }
     }
 
@@ -272,21 +296,25 @@ extension AppViewModel {
         URL(string: "https://github.com/gyc-12/MihoLens/releases")
     }
 
-    func refreshLatestAppRelease() async {
-        guard !self.isLatestAppReleaseCheckInFlight else { return }
+    func refreshLatestAppRelease(
+        force: Bool = true,
+        now: ContinuousClock.Instant = .now,
+        fetch: (String) async throws -> AppReleaseInfo = AppReleaseService.fetchLatestRelease(currentVersion:)
+    ) async {
+        guard !Task.isCancelled, !self.isLatestAppReleaseCheckInFlight else { return }
+        if !force, let next = self.nextAutomaticAppReleaseCheck, now < next { return }
 
         self.isLatestAppReleaseCheckInFlight = true
-        defer {
-            self.isLatestAppReleaseCheckInFlight = false
-        }
+        defer { self.isLatestAppReleaseCheckInFlight = false }
 
         do {
-            let release = try await AppReleaseService.fetchLatestRelease(currentVersion: self.currentAppVersionText)
+            let release = try await fetch(self.currentAppVersionText)
             guard !Task.isCancelled else { return }
-            guard self.latestAppReleaseInfo != release else { return }
-            self.latestAppReleaseInfo = release
+            self.nextAutomaticAppReleaseCheck = now + .seconds(6 * 60 * 60)
+            if self.latestAppReleaseInfo != release { self.latestAppReleaseInfo = release }
         } catch {
             guard !Task.isCancelled else { return }
+            self.nextAutomaticAppReleaseCheck = now + .seconds(5 * 60)
         }
     }
 }

@@ -121,7 +121,6 @@ extension AppViewModel {
         self.invalidateControllerSession()
         self.modeSwitchInFlight = false
         self.isRuleProvidersRefreshing = false
-        self.activatedTabRefreshGeneration += 1
         self.trafficStatisticsCollector.reset(targetID: "local")
         self.runtimeFindProcessMode = nil
         self.lastSyncedEditableSettings = nil

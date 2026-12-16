@@ -60,7 +60,7 @@ extension AppViewModel {
         kind: StreamKind,
         preserveReconnectState: Bool = false,
         makeWebSocket: @escaping (MihomoAPIService) throws -> URLSessionWebSocketTask,
-        onPayload: @escaping (Data) -> Void)
+        onPayload: @escaping (Data) async -> Void)
     {
         if kind == .connections {
             self.acquisition.invalidateFrames(collector: self.trafficStatisticsCollector)
@@ -149,15 +149,19 @@ extension AppViewModel {
                 try $0.makeWebSocketTask(for: .connections(interval: intervalMilliseconds))
             },
             onPayload: { [weak self] payload in
-                self?.handleConnectionsPayload(payload, targetID: targetID)
+                await self?.handleConnectionsPayload(payload, targetID: targetID)
             })
         currentConnectionsStreamIntervalMilliseconds = intervalMilliseconds
     }
 
-    func handleConnectionsPayload(_ payload: Data, targetID: String) {
-        guard !self.isConfiguringConnectionTarget, targetID == self.currentTrafficStatsTargetID else { return }
+    func handleConnectionsPayload(_ payload: Data, targetID: String) async {
+        guard !Task.isCancelled, !self.isConfiguringConnectionTarget, targetID == self.currentTrafficStatsTargetID else { return }
         guard isPanelPresented, activeMenuTab == .proxy || activeMenuTab == .connections else {
-            if trafficStatisticsEnabled { trafficStatisticsCollector.enqueue(payload, targetID: targetID) }
+            if trafficStatisticsEnabled {
+                // The socket waits for this accepted frame rather than building
+                // a second, unbounded FIFO of raw background payloads.
+                await trafficStatisticsCollector.recordAndWait(payload, targetID: targetID)
+            }
             return
         }
         acquisition.submit(payload, target: targetID, record: trafficStatisticsEnabled,

@@ -540,11 +540,11 @@ final class AppViewModel: ObservableObject {
     var proxyProvidersAPIUnavailableLogged = false
     var lastAPIRefreshErrorFingerprint: String?
     var didStart = false
-    var activatedTabRefreshGeneration: Int = 0
     var configFileSignatureSnapshot: [String: String] = [:]
     var configDirectoryMutationGeneration: UInt64 = 0
     var pendingConfigChangeRestart = false
     var isLatestAppReleaseCheckInFlight = false
+    var nextAutomaticAppReleaseCheck: ContinuousClock.Instant?
 
     let defaults: UserDefaults
     @AppStorage("miholens.auto.start.core") var autoStartCore: Bool = false

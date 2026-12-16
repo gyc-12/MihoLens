@@ -65,6 +65,8 @@ struct RulesPerformanceTests {
         #expect(model.nativeRulesPresentationCache?.items == nil)
         let first = model.displayedRuleItems
         let key = try #require(model.nativeRulesPresentationCache?.key)
+        model.proxyStore.ruleItems = document.entries.map(\.item)
+        #expect(model.proxyStore.ruleItemsRevision == key.ruleItemsRevision)
         for _ in 0..<10 {
             #expect(model.nativeRulesMatchRuntime)
             let repeated = model.displayedRuleItems
