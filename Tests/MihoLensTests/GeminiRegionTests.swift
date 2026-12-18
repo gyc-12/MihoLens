@@ -36,13 +36,60 @@ struct GeminiRegionTests {
             guard case .unconfirmed = page(html).regionResult else { Issue.record("Expected an unconfirmed result: \(html)"); continue }
         }
         for (url, issue) in [("https://accounts.google.com/", RegionCheckIssue.login), ("https://consent.google.com/", .verification),
-                             ("https://gemini.google.com/sorry/", .verification), ("http://gemini.google.com/", .invalidResponse)] {
+                             ("https://gemini.google.com/sorry/", .verification), ("http://gemini.google.com/", .unexpectedPage),
+                             ("https://www.google.com/sorry/index", .verification), ("https://gemini.google.com/help", .unexpectedPage)] {
             #expect(page(legacyPositive, url: url).regionResult == .unconfirmed(issue))
         }
-        for status in [302, 401, 403, 451, 500] { #expect(page(legacyPositive, status: status).regionResult == .unconfirmed(.invalidResponse)) }
+        for status in [302, 401, 403, 451, 500] { #expect(page(legacyPositive, status: status).regionResult == .unconfirmed(.httpStatus(status))) }
         #expect(page(legacyPositive, status: 429).regionResult == .unconfirmed(.verification))
-        #expect(page(legacyPositive, type: "application/json").regionResult == .unconfirmed(.invalidResponse))
+        #expect(page(legacyPositive, type: "application/json").regionResult == .unconfirmed(.nonHTML))
+        #expect(page("", status: 503, type: "text/plain").regionResult == .unconfirmed(.httpStatus(503)))
+        #expect(page("").regionResult == .unconfirmed(.invalidResponse))
+        #expect(page("Unusual traffic", status: 403).regionResult == .unconfirmed(.verification))
+        #expect(page(legacyPositive.replacingOccurrences(of: "true", with: "false")).regionResult == .unconfirmed(.flagOff("USA")))
         #expect(page("<script>const translation='Gemini 目前不支持你所在的地区。'</script>").regionResult == .unconfirmed(.conflicting))
+    }
+
+    @Test func geminiRedirectsUseOnlyAnEmptyInMemoryCookieStore() throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:58123"))
+        for target in [GeminiRegionProbe.url, "https://gemini.google.com/"] {
+            let arguments = GeminiRegionProbe.curlArguments(proxy: proxy, target: target)
+            let cookie = try #require(arguments.firstIndex(of: "--cookie"))
+            #expect(arguments[cookie + 1].isEmpty)
+            #expect(arguments.first == "--disable")
+            #expect(!arguments.contains("--cookie-jar"))
+            #expect(!arguments.contains { $0.hasPrefix("Cookie:") })
+            #expect(arguments.contains("--location"))
+            let limit = try #require(arguments.firstIndex(of: "--max-redirs"))
+            #expect(arguments[limit + 1] == "8")
+        }
+        for target in [GeminiRegionProbe.googleLocationURL, GeminiRegionProbe.chatGPTURL, "https://gemini.google.com.example/"] {
+            let arguments = GeminiRegionProbe.curlArguments(proxy: proxy, target: target)
+            #expect(!arguments.contains("--cookie"))
+            #expect(arguments.contains { $0.hasPrefix("Cookie: CONSENT=") } == (target == GeminiRegionProbe.googleLocationURL))
+        }
+    }
+
+    @Test func curlFailuresHaveDistinctReasonsForBothSites() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:58123"))
+        for (exitStatus, issue) in [(Int32(47), RegionCheckIssue.redirectLimit), (63, .responseTooLarge), (0, .invalidResponse)] {
+            let outcome = await BatchAIUnlockTarget.geminiAndGoogle.checkOutcome(proxy: proxy) { _, _ in
+                try GeminiRegionProbe.parseResponse(Data(), exitStatus: exitStatus)
+            }
+            #expect(outcome.result == .unconfirmed(issue))
+            #expect(outcome.googleLocation == .unconfirmed(issue))
+        }
+        let metadata = "\n200\ntext/html; charset=utf-8\nhttps://gemini.google.com/app\n200"
+        let finalPage = try GeminiRegionProbe.parseResponse(Data((legacyPositive + metadata).utf8), exitStatus: 0)
+        #expect(finalPage.regionResult == .regionSupported("USA"))
+        for language in AppLanguage.allCases {
+            let reasons: [RegionCheckIssue] = [.redirectLimit, .verification, .invalidResponse, .nonHTML, .unexpectedPage, .responseTooLarge]
+            let labels = reasons.map { $0.title(language: language) }
+            #expect(Set(labels).count == reasons.count)
+            #expect(!labels.contains { $0.hasPrefix("ui.") })
+            #expect(RegionCheckIssue.httpStatus(503).title(language: language) == "HTTP 503")
+            #expect(RegionCheckIssue.missingFlag("USA").title(language: language).contains("USA"))
+        }
     }
 
     @Test func alternateFlagsAndSameProxyFallbackRequireConsistentEvidence() async throws {

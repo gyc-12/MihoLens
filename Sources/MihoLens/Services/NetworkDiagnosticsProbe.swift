@@ -150,7 +150,7 @@ enum NetworkDiagnosticsProbe {
         catch URLError.timedOut { return .timeout }
         catch URLError.cannotConnectToHost { return .proxyUnavailable }
         catch URLError.userAuthenticationRequired { return .proxyAuthRequired }
-        catch URLError.cannotParseResponse { return .indeterminate }
+        catch URLError.cannotParseResponse, URLError.httpTooManyRedirects, URLError.dataLengthExceedsMaximum { return .indeterminate }
         catch { return .unreachable }
     }
 

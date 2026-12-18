@@ -6,6 +6,10 @@ struct GeminiPage: Sendable {
     let contentType: String
     let html: String
 
+    var isHTML: Bool {
+        contentType.lowercased().components(separatedBy: ";").first?.trimmed == "text/html"
+    }
+
     var accessIssue: RegionCheckIssue? {
         switch url.host?.lowercased() {
         case "accounts.google.com": return .login
@@ -18,10 +22,12 @@ struct GeminiPage: Sendable {
 
     var regionResult: SiteCheckResult {
         if let accessIssue { return .unconfirmed(accessIssue) }
-        let mediaType = contentType.lowercased().components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces)
-        guard url.scheme == "https", url.host?.lowercased() == "gemini.google.com",
-              mediaType == "text/html",
-              status == 200 || status == 403 || status == 451 else { return .unconfirmed(.invalidResponse) }
+        guard url.scheme == "https", url.host?.lowercased() == "gemini.google.com" else { return .unconfirmed(.unexpectedPage) }
+        if status != 200 && (![403, 451].contains(status) || !isHTML || html.isEmpty) {
+            return .unconfirmed(.httpStatus(status))
+        }
+        guard isHTML else { return .unconfirmed(.nonHTML) }
+        guard !html.isEmpty else { return .unconfirmed(.invalidResponse) }
         let text = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)&(?:apos|rsquo|#39|#x27|#8217);|’"#, with: "'", options: .regularExpression)
@@ -29,26 +35,26 @@ struct GeminiPage: Sendable {
         let bootstrap = html.replacingOccurrences(of: #"\""#, with: "\"")
         let regionPattern = #/,\s*2\s*,\s*1\s*,\s*200\s*,\s*"([A-Z]{3})"/#
         let regions = Set(bootstrap.matches(of: regionPattern).map { String($0.output.1) })
-        let region = regions.count == 1 ? regions.first : nil
+        let region = regions.count == 1 ? regions.first(where: { !["ZZZ", "XXX", "UNK"].contains($0) }) : nil
         let denial = #"(?i)Gemini\s*(?:(?:currently\s+)?is(?:n't| (?:currently )?not)\s+(?:(?:currently|yet)\s+)?(?:supported|available)\s+in\s+your\s+(?:country|region|location)|(?:目前|暂时?|暫時?|尚|当前|當前)?\s*(?:不支持|不支援|不適用於|不适用于)\s*(?:你|您)(?:所在)?的?(?:国家|國家|地区|地區))"#
         if text.range(of: denial, options: .regularExpression) != nil { return .regionRestricted(region) }
         let allowedPath = ["", "/", "/app", "/app/"].contains(url.path)
             || url.path.range(of: #"^/u/\d+/app/?$"#, options: .regularExpression) != nil
-        guard allowedPath else { return .unconfirmed(.invalidResponse) }
         if text.trimmed == "Sign in to Google" || ["Sign in - Google Accounts", "Sign in – Google Accounts"].contains(where: text.localizedCaseInsensitiveContains) {
             return .unconfirmed(.login)
         }
         let interstitials = ["unusual traffic", "verify you are human", "before you continue to Google", "not a robot", "异常流量", "人机验证"]
         if interstitials.contains(where: text.localizedCaseInsensitiveContains) { return .unconfirmed(.verification) }
-        guard status == 200 else { return .unconfirmed(.invalidResponse) }
+        guard status == 200 else { return .unconfirmed(.httpStatus(status)) }
+        guard allowedPath else { return .unconfirmed(.unexpectedPage) }
         if let region, ["CHN", "RUS", "BLR", "CUB", "IRN", "PRK", "SYR", "HKG", "MAC"].contains(region) { return .regionRestricted(region) }
         let flagPattern = #/(?:\b(?:45631641|45617354)\s*,\s*null\s*,\s*|"(?:45631641|45617354)"\s*:\s*)(true|false)\b/#
         let flags = Set(bootstrap.matches(of: flagPattern).map { String($0.output.1) })
         guard regions.count <= 1, flags.count <= 1, bootstrap.range(of: denial, options: .regularExpression) == nil else {
             return .unconfirmed(.conflicting)
         }
-        if flags.contains("false") { return .unconfirmed(.flagOff) }
-        guard let region, !["ZZZ", "XXX", "UNK"].contains(region) else { return .unconfirmed(.missingRegion) }
+        if flags.contains("false") { return .unconfirmed(.flagOff(region)) }
+        guard let region else { return .unconfirmed(.missingRegion) }
         guard flags.contains("true") else { return .unconfirmed(.missingFlag(region)) }
         return .regionSupported(region)
     }
@@ -95,18 +101,14 @@ struct GoogleLocationEvaluation: Sendable {
 
     var regionResult: SiteCheckResult {
         let host = page.url.host?.lowercased() ?? ""
-        guard page.url.scheme == "https" else { return .unconfirmed(.invalidResponse) }
+        guard page.url.scheme == "https" else { return .unconfirmed(.unexpectedPage) }
         if host == "google.cn" || host.hasSuffix(".google.cn") {
             return .regionRestricted("CN")
         }
         if let issue = page.accessIssue { return .unconfirmed(issue) }
-        let mediaType = page.contentType.lowercased().components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces)
-        guard ["youtube.com", "www.youtube.com", "m.youtube.com"].contains(host),
-              page.status == 200,
-              mediaType == "text/html"
-        else {
-            return .unconfirmed(.invalidResponse)
-        }
+        guard ["youtube.com", "www.youtube.com", "m.youtube.com"].contains(host) else { return .unconfirmed(.unexpectedPage) }
+        guard page.status == 200 else { return .unconfirmed(.httpStatus(page.status)) }
+        guard page.isHTML else { return .unconfirmed(.nonHTML) }
         let interstitials = [
             "unusual traffic",
             "verify you are human",
@@ -173,11 +175,7 @@ enum GeminiRegionProbe {
             }
             return second
         }
-        catch URLError.timedOut { return .timeout }
-        catch URLError.cannotConnectToHost { return .proxyUnavailable }
-        catch URLError.userAuthenticationRequired { return .proxyAuthRequired }
-        catch URLError.cannotParseResponse { return .unconfirmed(.invalidResponse) }
-        catch { return .unreachable }
+        catch { return failure(for: error) }
     }
 
     static func checkGoogleLocation(proxy: URL,
@@ -190,11 +188,19 @@ enum GeminiRegionProbe {
             guard let fallback = try? await fetch(proxy, youtubeHomepage) else { return result }
             return GoogleLocationEvaluation(page: fallback).regionResult
         }
-        catch URLError.timedOut { return .timeout }
-        catch URLError.cannotConnectToHost { return .proxyUnavailable }
-        catch URLError.userAuthenticationRequired { return .proxyAuthRequired }
-        catch URLError.cannotParseResponse { return .unconfirmed(.invalidResponse) }
-        catch { return .unreachable }
+        catch { return failure(for: error) }
+    }
+
+    private static func failure(for error: Error) -> SiteCheckResult {
+        switch error {
+        case URLError.timedOut: .timeout
+        case URLError.cannotConnectToHost: .proxyUnavailable
+        case URLError.userAuthenticationRequired: .proxyAuthRequired
+        case URLError.httpTooManyRedirects: .unconfirmed(.redirectLimit)
+        case URLError.dataLengthExceedsMaximum: .unconfirmed(.responseTooLarge)
+        case URLError.cannotParseResponse: .unconfirmed(.invalidResponse)
+        default: .unreachable
+        }
     }
 
     static func checkChatGPT(client: any MihomoAPITransporting, host: String?,
@@ -216,7 +222,7 @@ enum GeminiRegionProbe {
         catch URLError.timedOut { return .timeout }
         catch URLError.cannotConnectToHost { return .proxyUnavailable }
         catch URLError.userAuthenticationRequired { return .proxyAuthRequired }
-        catch URLError.cannotParseResponse { return .indeterminate }
+        catch URLError.cannotParseResponse, URLError.httpTooManyRedirects, URLError.dataLengthExceedsMaximum { return .indeterminate }
         catch { return .unreachable }
     }
 
@@ -239,21 +245,26 @@ enum GeminiRegionProbe {
         return nil
     }
 
-    static func fetchPage(proxy: URL, target: String) async throws -> GeminiPage {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+    static func curlArguments(proxy: URL, target: String) -> [String] {
         var arguments = ["--disable", "--silent", "--proxy", proxy.absoluteString, "--noproxy", "", "--globoff",
             "--proto", "=https", "--proto-redir", "=https", "--location", "--max-redirs", "8", "--connect-timeout", "5", "--max-time", "15",
             "--max-filesize", String(byteLimit), "--header", "Accept-Language: en-US,en;q=0.9", "--header", "Accept: text/html,text/plain",
             "--user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"]
-        if let targetHost = URL(string: target)?.host?.lowercased(),
-           targetHost == "youtube.com" || targetHost.hasSuffix(".youtube.com")
-        {
+        let targetHost = URL(string: target)?.host?.lowercased() ?? ""
+        if targetHost == "gemini.google.com" {
+            arguments += ["--cookie", ""]
+        } else if targetHost == "youtube.com" || targetHost.hasSuffix(".youtube.com") {
             arguments += ["--header", "Cookie: \(youtubeConsentCookie)"]
         }
         arguments += ["--write-out", "\n%{response_code}\n%{content_type}\n%{url_effective}\n%{http_connect}", target]
-        process.arguments = arguments
+        return arguments
+    }
+
+    static func fetchPage(proxy: URL, target: String) async throws -> GeminiPage {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.arguments = curlArguments(proxy: proxy, target: target)
         process.environment = ["LC_ALL": "C"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
@@ -279,26 +290,34 @@ enum GeminiRegionProbe {
         while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
             guard bytes.count + chunk.count <= byteLimit + 8192 else {
                 if process.isRunning { process.terminate() }
-                throw URLError(.cannotParseResponse)
+                throw URLError(.dataLengthExceedsMaximum)
             }
             bytes.append(chunk)
         }
         process.waitUntilExit()
+        return try parseResponse(bytes, exitStatus: process.terminationStatus)
+    }
+
+    static func parseResponse(_ output: Data, exitStatus: Int32) throws -> GeminiPage {
+        var bytes = output
         let fields = (0..<4).compactMap { _ -> String? in
             guard let separator = bytes.lastIndex(of: 10) else { return nil }
             let field = String(decoding: bytes.suffix(from: separator + 1), as: UTF8.self)
-            bytes.removeSubrange(separator...)
+            bytes = bytes.prefix(upTo: separator)
             return field
         }
         if fields.first == "407" { throw URLError(.userAuthenticationRequired) }
-        switch process.terminationStatus {
+        switch exitStatus {
         case 0: break
         case 5, 7: throw URLError(.cannotConnectToHost)
         case 28: throw URLError(.timedOut)
-        case 47, 63: throw URLError(.cannotParseResponse)
+        case 47: throw URLError(.httpTooManyRedirects)
+        case 63: throw URLError(.dataLengthExceedsMaximum)
         default: throw URLError(.networkConnectionLost)
         }
-        guard fields.count == 4, let finalURL = URL(string: fields[1]), let status = Int(fields[3]), bytes.count <= byteLimit else {
+        guard bytes.count <= byteLimit else { throw URLError(.dataLengthExceedsMaximum) }
+        guard fields.count == 4, let finalURL = URL(string: fields[1]), finalURL.host != nil,
+              let status = Int(fields[3]), (100...599).contains(status) else {
             throw URLError(.cannotParseResponse)
         }
         return GeminiPage(url: finalURL, status: status, contentType: fields[2], html: String(decoding: bytes, as: UTF8.self))

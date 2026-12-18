@@ -693,7 +693,7 @@ struct BatchAIUnlockView: TranslatingView {
         case .indeterminate:
             return (self.tr("ui.batch_unlock.google_unknown_short"), self.nativeSecondaryLabel)
         case let .unconfirmed(issue):
-            return ("Google · " + self.tr(issue.titleKey), self.nativeWarning)
+            return ("Google · " + issue.title(language: self.language), self.nativeWarning)
         case .timeout:
             return ("Google · " + self.tr("ui.common.timeout"), self.nativeCritical)
         case .unreachable, .proxyUnavailable, .proxyAuthRequired, .controllerError:
@@ -712,7 +712,7 @@ struct BatchAIUnlockView: TranslatingView {
         case let .completed(result, googleLocation, _):
             let prefix = googleLocation == nil ? "" : "Gemini · "
             switch result {
-            case let .unconfirmed(issue): return prefix + self.tr(issue.titleKey)
+            case let .unconfirmed(issue): return prefix + issue.title(language: self.language)
             case let .regionSupported(code):
                 if googleLocation != nil { return self.tr("ui.batch_unlock.gemini_supported_short", code) }
                 if self.target == .googleLocation { return self.tr("ui.batch_unlock.google_clean", code) }
@@ -735,11 +735,11 @@ struct BatchAIUnlockView: TranslatingView {
             case .unreachable:
                 return prefix + self.tr("ui.sites.unreachable")
             case .proxyUnavailable:
-                return self.tr("ui.sites.proxy_unavailable")
+                return prefix + self.tr("ui.sites.proxy_unavailable")
             case .proxyAuthRequired:
-                return self.tr("ui.sites.proxy_auth_required")
+                return prefix + self.tr("ui.sites.proxy_auth_required")
             case .controllerError:
-                return self.tr("ui.sites.controller_error")
+                return prefix + self.tr("ui.sites.controller_error")
             case let .reachable(ms):
                 return self.tr("ui.common.latency_ms", ms)
             }
@@ -822,9 +822,18 @@ private struct BatchUnlockResultRow: View {
                     }
                 }
                 if let secondaryLabel = self.secondaryLabel, let secondaryTint = self.secondaryTint {
-                    HStack(spacing: T.space4) {
-                        SemanticTag(text: self.statusLabel, tint: self.statusTint, monospaced: false)
-                        SemanticTag(text: secondaryLabel, tint: secondaryTint, monospaced: false)
+                    let primary = SemanticTag(text: self.statusLabel, tint: self.statusTint, monospaced: false)
+                    let secondary = SemanticTag(text: secondaryLabel, tint: secondaryTint, monospaced: false)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: T.space4) {
+                            primary
+                            secondary
+                        }
+                        .fixedSize()
+                        VStack(alignment: .leading, spacing: T.space4) {
+                            primary
+                            secondary
+                        }
                     }
                 }
             }

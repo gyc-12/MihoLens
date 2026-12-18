@@ -146,6 +146,23 @@ struct BatchAIUnlockTests {
         }
     }
 
+    @Test func geminiChinaWithUSGoogleIsRestrictedWithoutCountingAsGoogleCN() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:58123"))
+        let outcome = await BatchAIUnlockTarget.geminiAndGoogle.checkOutcome(proxy: proxy) { _, target in
+            let html = target == GeminiRegionProbe.url ? #"[45631641,null,false,2,1,200,"CHN"]"# : #"{"INNERTUBE_CONTEXT_GL":"US"}"#
+            return GeminiPage(url: URL(string: target)!, status: 200, contentType: "text/html", html: html)
+        }
+        #expect(outcome.result == .regionRestricted("CHN"))
+        #expect(outcome.googleLocation == .regionSupported("US"))
+        let status = BatchUnlockStatus.completed(result: outcome.result, googleLocation: outcome.googleLocation, elapsedMs: 100)
+        #expect(BatchUnlockFilter.restricted.matches(status))
+        #expect(!status.isGoogleCN && !status.isUnlocked && !status.isFailureOrIndeterminate)
+        let items = [BatchUnlockNodeItem(nodeName: "Mixed", orderIndex: 0, status: status)]
+        #expect(BatchUnlockCandidateBuilder.unlockedNodeNames(from: items).isEmpty)
+        let group = ProxyGroup(name: "AI", type: "Selector", all: ["Mixed"])
+        #expect(BatchUnlockDestination.choices(groups: [group], source: .group("AI"), providers: [:], items: items).isEmpty)
+    }
+
     @Test func jointCheckRequiresConfirmedGeoBeforeCopyRetryOrSelection() throws {
         let confirmed = BatchUnlockStatus.completed(result: .regionSupported("JPN"), googleLocation: .regionSupported("JP"), elapsedMs: 200)
         var items = [BatchUnlockNodeItem(nodeName: "JP", orderIndex: 0, status: confirmed),
