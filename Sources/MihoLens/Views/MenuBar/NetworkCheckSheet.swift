@@ -47,7 +47,10 @@ struct NetworkCheckSession {
 
 extension ReachabilitySite {
     func batchTarget(for result: SiteCheckResult) -> BatchAIUnlockTarget? {
-        guard case .regionRestricted = result else { return nil }
+        switch result {
+        case .regionRestricted, .unconfirmed: break
+        default: return nil
+        }
         switch self {
         case .gemini: return .geminiAndGoogle
         case .chatGPTRegion: return .chatGPT

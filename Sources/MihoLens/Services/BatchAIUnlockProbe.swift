@@ -85,10 +85,9 @@ enum BatchUnlockStatus: Equatable, Sendable {
     var isUnlocked: Bool {
         guard case let .completed(result, googleLocation, _) = self else { return false }
         guard case .regionSupported = result else { return false }
-        if let googleLocation, googleLocation == .regionRestricted("CN") {
-            return false
-        }
-        return true
+        guard let googleLocation else { return true }
+        guard case let .regionSupported(code) = googleLocation else { return false }
+        return code != "CN"
     }
 
     var isRestricted: Bool {
@@ -119,8 +118,9 @@ enum BatchUnlockStatus: Equatable, Sendable {
                 return 4
             }
             switch result {
-            case .regionSupported, .reachable: return 0
-            case .indeterminate: return 2
+            case .regionSupported: return self.isUnlocked ? 0 : 2
+            case .reachable: return 0
+            case .indeterminate, .unconfirmed: return 2
             case .regionRestricted("CN"): return 4
             case .regionRestricted: return 3
             case .timeout, .unreachable, .proxyUnavailable, .proxyAuthRequired, .controllerError: return 5
@@ -255,6 +255,41 @@ enum BatchUnlockCandidateBuilder {
         self.sortedItems(items)
             .filter { $0.status.isUnlocked }
             .map(\.nodeName)
+    }
+
+    static func retryNodes(from items: [BatchUnlockNodeItem], candidates: [String]) -> [String] {
+        let retry = Set(items.filter { $0.status.isFailureOrIndeterminate }.map(\.nodeName))
+        return candidates.filter(retry.contains)
+    }
+}
+
+struct BatchUnlockDestination: Identifiable {
+    let id: String
+    let current: String?
+    let eligible: Set<String>
+
+    static func choices(groups: [ProxyGroup], source: BatchUnlockSource?, providers: [String: ProviderDetail],
+                        items: [BatchUnlockNodeItem]) -> [Self] {
+        var unlocked = Set(items.filter { $0.status.isUnlocked }.map(\.nodeName))
+        guard !unlocked.isEmpty, let source else { return [] }
+        switch source {
+        case let .provider(name):
+            unlocked.formIntersection(providers[name]?.proxies?.map(\.name) ?? [])
+        case let .group(name):
+            unlocked.formIntersection(groups.first { $0.name == name }?.all ?? [])
+        }
+        var seen = Set<String>()
+        for detail in providers.values {
+            for node in detail.proxies ?? [] where unlocked.contains(node.name) {
+                if !seen.insert(node.name).inserted { unlocked.remove(node.name) }
+            }
+        }
+        return groups.compactMap { group in
+            guard let type = group.type?.lowercased(), ["selector", "select"].contains(type) else { return nil }
+            let eligible = unlocked.intersection(group.all)
+            guard !eligible.isEmpty else { return nil }
+            return Self(id: group.name, current: group.now, eligible: eligible)
+        }
     }
 }
 

@@ -685,7 +685,7 @@
 "ui.proxy_provider.name" = "Provider name";
 "ui.proxy_provider.url" = "Subscription URL";
 "ui.proxy_provider.options" = "Options";
-"ui.proxy_provider.interval" = "Update interval (seconds; 0 = manual)";
+"ui.proxy_provider.interval" = "Auto-update interval (hours; 0 = manual)";
 "ui.proxy_provider.healthcheck" = "Health check URL (optional)";
 "ui.proxy_provider.bind" = "Include in these groups";
 "ui.proxy_provider.groups" = "Groups to check: %@";
@@ -705,7 +705,7 @@
 "ui.proxy_provider.error.config" = "Could not validate or safely edit this mihomo configuration.";
 "ui.proxy_provider.error.name" = "Enter a unique provider name that is not a proxy group or a reserved name.";
 "ui.proxy_provider.error.url" = "Enter a valid HTTP or HTTPS URL.";
-"ui.proxy_provider.error.interval" = "Use whole seconds: update interval ≥ 0 and health check interval > 0.";
+"ui.proxy_provider.error.interval" = "Enter nonnegative hours for updates (e.g. 0.5 or 24) and positive whole seconds for health checks.";
 "ui.groups.options" = "Group options";
 "ui.groups.global_unknown" = "Global exit unavailable";
 "ui.groups.selection_and_latency" = "Current selection: %@. Latency: %@.";
@@ -867,8 +867,9 @@
 
 // Batch AI unlock check
 "ui.batch_unlock.menu_action" = "Batch Unlock Check…";
-"ui.batch_unlock.group_label" = "Target Group";
-"ui.batch_unlock.provider_label" = "Target Provider";
+"ui.batch_unlock.group_label" = "Test source · Group";
+"ui.batch_unlock.provider_label" = "Test source · Provider";
+"ui.batch_unlock.stale" = "The configuration or core session changed. Retest before selecting a node.";
 "ui.batch_unlock.target_label" = "Service";
 "ui.batch_unlock.target.gemini_and_google" = "Gemini + Geo";
 "ui.batch_unlock.target.google_location" = "Google Geo";
@@ -876,8 +877,21 @@
 "ui.batch_unlock.target.claude" = "Claude";
 "ui.batch_unlock.skip_timed_out" = "Skip known timed-out nodes";
 "ui.batch_unlock.skipped_count" = "%d skipped";
-"ui.batch_unlock.node_count" = "%d nodes to test";
+"ui.batch_unlock.node_count" = "%d nodes";
 "ui.batch_unlock.isolation_note" = "Runs concurrently in an isolated temporary core without disturbing active selections or connections.";
+"ui.batch_unlock.dual_note" = "Tests run in isolation. Unlocked requires Gemini support and a non-CN Google region. Account access may differ.";
+"ui.batch_unlock.retry_failed" = "Retry unconfirmed (%d)";
+"ui.batch_unlock.destination" = "Use in";
+"ui.batch_unlock.choose_destination" = "Choose a manual group…";
+"ui.batch_unlock.no_destination" = "No manual group can select these nodes directly. You can copy the unlocked list.";
+"ui.batch_unlock.switch_unconfirmed" = "Could not confirm the switch in “%@” to “%@”. Check the current selection.";
+"ui.sites.issue.login" = "Sign-in required";
+"ui.sites.issue.verification" = "Verification";
+"ui.sites.issue.region" = "No region";
+"ui.sites.issue.flag" = "No access flag";
+"ui.sites.issue.flag_off" = "Access flag off";
+"ui.sites.issue.conflict" = "Conflicting data";
+"ui.sites.issue.response" = "Invalid response";
 "ui.batch_unlock.results_title" = "Results";
 "ui.batch_unlock.starting_core" = "Starting probe core…";
 "ui.batch_unlock.running_workers" = "Testing (%d workers)";
@@ -893,7 +907,7 @@
 "ui.batch_unlock.filter.clean" = "Clean";
 "ui.batch_unlock.filter.google_cn" = "CN";
 "ui.batch_unlock.filter.restricted" = "Restricted";
-"ui.batch_unlock.filter.failed" = "Other";
+"ui.batch_unlock.filter.failed" = "Unconfirmed";
 "ui.batch_unlock.google_clean" = "Clean (%@)";
 "ui.batch_unlock.google_cn" = "CN Redirect";
 "ui.batch_unlock.google_clean_short" = "Clean %@";

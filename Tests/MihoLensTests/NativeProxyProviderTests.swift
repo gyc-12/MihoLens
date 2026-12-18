@@ -14,6 +14,30 @@ struct NativeProxyProviderTests {
         try service.read(configURL: url, data: Data(text.utf8))
     }
 
+    @Test func providerUpdateHoursRoundTripWithoutChangingHealthSeconds() throws {
+        #expect(SubscriptionOptions.updateHours(seconds: SubscriptionOptions.defaultInterval) == "1")
+        #expect(try SubscriptionOptions.updateSeconds(hours: " 0.5 ") == 1800)
+        #expect(try SubscriptionOptions.updateSeconds(hours: "") == nil)
+        for seconds in [0, 1, 300, 3599, 3600, 86400, Int(Int32.max)] {
+            #expect(try SubscriptionOptions.updateSeconds(hours: SubscriptionOptions.updateHours(seconds: seconds)) == seconds)
+        }
+        for invalid in ["-1", "0.00001", "NaN", "1e3", "1.2.3", "596524"] {
+            #expect(throws: NativeProxyProviderError.invalidInterval) { try SubscriptionOptions.updateSeconds(hours: invalid) }
+        }
+        let original = try document("""
+            proxy-providers:
+              sample: {type: http, url: 'https://example.com/feed', interval: 1234, health-check: {enable: true, interval: 60}}
+            rules: ['MATCH,DIRECT']
+            """)
+        let entry = try #require(original.entries.first)
+        let seconds = try SubscriptionOptions.updateSeconds(hours: "1.5")
+        let edit = try service.prepare(.edit(name: "sample", url: "https://example.com/feed", interval: seconds,
+                                            options: entry.options), in: original)
+        let provider = try service.expandedConfig(edit.file.updatedData)["proxy-providers"]?["sample"]
+        #expect(provider?["interval"]?.int == 5400)
+        #expect(provider?["health-check"]?["interval"]?.int == 60)
+    }
+
     @Test func suspensionRestoresReferencesAcrossSeveralProviders() throws {
         let original = try document("""
             # Keep this comment.
@@ -217,7 +241,7 @@ struct ProxyProviderVisualTests {
             model.uiLanguage = language
             for (name, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
                 try render(ProxyProviderEditorView(context: context).environmentObject(model).defaultAppStorage(model.defaults),
-                           size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: 460), scheme: scheme,
+                           size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: 540), scheme: scheme,
                            path: directory.appendingPathComponent("provider-editor-\(language.rawValue)-\(name).png"))
                 try render(ScrollView {
                     ProxyTabView(rootViewModel: ProxyGroupsViewModel())

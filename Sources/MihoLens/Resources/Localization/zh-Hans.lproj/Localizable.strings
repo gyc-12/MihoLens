@@ -685,7 +685,7 @@
 "ui.proxy_provider.name" = "提供商名称";
 "ui.proxy_provider.url" = "订阅链接";
 "ui.proxy_provider.options" = "可选设置";
-"ui.proxy_provider.interval" = "更新间隔（秒，0 表示手动更新）";
+"ui.proxy_provider.interval" = "自动更新间隔（小时，0 表示手动更新）";
 "ui.proxy_provider.healthcheck" = "健康检查链接（可选）";
 "ui.proxy_provider.bind" = "加入以下代理组";
 "ui.proxy_provider.groups" = "需检查的代理组：%@";
@@ -705,7 +705,7 @@
 "ui.proxy_provider.error.config" = "无法校验或安全编辑这份 mihomo 配置。";
 "ui.proxy_provider.error.name" = "请输入唯一的提供商名称，避免使用组名或保留名称。";
 "ui.proxy_provider.error.url" = "请输入有效的 HTTP 或 HTTPS 链接。";
-"ui.proxy_provider.error.interval" = "请输入整数秒数：更新间隔可为 0，健康检查间隔须大于 0。";
+"ui.proxy_provider.error.interval" = "更新间隔请填非负小时数（如 0.5 或 24），健康检查间隔请填正整数秒。";
 "ui.groups.options" = "策略组选项";
 "ui.groups.global_unknown" = "暂无法确认全局出口";
 "ui.groups.selection_and_latency" = "当前选择：%@。延迟：%@。";
@@ -867,8 +867,9 @@
 
 // Batch AI unlock check
 "ui.batch_unlock.menu_action" = "批量解锁检测…";
-"ui.batch_unlock.group_label" = "目标策略组";
-"ui.batch_unlock.provider_label" = "目标提供商";
+"ui.batch_unlock.group_label" = "检测来源 · 策略组";
+"ui.batch_unlock.provider_label" = "检测来源 · 提供商";
+"ui.batch_unlock.stale" = "配置或核心会话已变更，请重新检测后再选用。";
 "ui.batch_unlock.target_label" = "检测目标";
 "ui.batch_unlock.target.gemini_and_google" = "Gemini + 送中";
 "ui.batch_unlock.target.google_location" = "Google 送中";
@@ -876,8 +877,21 @@
 "ui.batch_unlock.target.claude" = "Claude";
 "ui.batch_unlock.skip_timed_out" = "跳过已知超时节点";
 "ui.batch_unlock.skipped_count" = "已跳过 %d 个";
-"ui.batch_unlock.node_count" = "共 %d 个待测节点";
+"ui.batch_unlock.node_count" = "共 %d 个节点";
 "ui.batch_unlock.isolation_note" = "使用独立临时内核并发检测，不影响当前节点选择与正在运行的连接。";
+"ui.batch_unlock.dual_note" = "独立检测，不切换当前节点。仅 Gemini 地区支持且 Google 未送中才算解锁，不代表账号权限。";
+"ui.batch_unlock.retry_failed" = "仅复测待确认 (%d)";
+"ui.batch_unlock.destination" = "选用到";
+"ui.batch_unlock.choose_destination" = "选择手动策略组…";
+"ui.batch_unlock.no_destination" = "没有可直接选用这些节点的手动组，可复制已解锁列表。";
+"ui.batch_unlock.switch_unconfirmed" = "未确认「%@」已切换到「%@」，请检查当前选择。";
+"ui.sites.issue.login" = "需登录";
+"ui.sites.issue.verification" = "需验证";
+"ui.sites.issue.region" = "缺地区码";
+"ui.sites.issue.flag" = "缺开放标记";
+"ui.sites.issue.flag_off" = "开放标记关闭";
+"ui.sites.issue.conflict" = "信号冲突";
+"ui.sites.issue.response" = "响应异常";
 "ui.batch_unlock.results_title" = "检测结果";
 "ui.batch_unlock.starting_core" = "正在启动探测内核…";
 "ui.batch_unlock.running_workers" = "%d 并发检测中";
@@ -893,7 +907,7 @@
 "ui.batch_unlock.filter.clean" = "未送中";
 "ui.batch_unlock.filter.google_cn" = "已送中";
 "ui.batch_unlock.filter.restricted" = "受限";
-"ui.batch_unlock.filter.failed" = "异常";
+"ui.batch_unlock.filter.failed" = "待确认";
 "ui.batch_unlock.google_clean" = "未送中 (%@)";
 "ui.batch_unlock.google_cn" = "已送中 (CN)";
 "ui.batch_unlock.google_clean_short" = "未送中 %@";

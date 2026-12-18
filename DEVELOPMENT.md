@@ -108,7 +108,7 @@ MIHOLENS_TEST_RENDER_DIR=/tmp/miholens-provider-preview swift test --filter Prox
 
 ## 原生面板 UI 验证
 
-`swift test --filter GeminiRegionTests` 用中文、英文地区拒绝页面、新旧两种功能标记格式（`"45631641":true` 与 `45631641,null,true`）、ChatGPT `/cdn-cgi/trace` 与拦截页样本，以及登录 / 验证 / 标记冲突样本验证地区分类；独立 loopback HTTP 代理只接收 CONNECT 并返回 407，核验实际探测使用指定代理、不携带控制器凭据，无需访问外部站点或用户核心。真实浏览器对比应使用相同的核心分流，并区分匿名结果与账号权限。
+`swift test --filter 'GeminiRegionTests|BatchAIUnlockTests'` 用中英文拒绝页、Gemini 的 `45631641` / `45617354` 数组与对象标记、登录 / 验证页、YouTube 地区字段及 ChatGPT `/cdn-cgi/trace` 样本验证地区分类。独立 loopback HTTP 代理只接收 CONNECT 并返回 407，核验实际探测使用指定代理、不携带控制器凭据。补充验证同代理首页复核、双项通过、局部复测及手动组成员过滤。检测信号参考 [RegionRestrictionCheck](https://github.com/lmc999/RegionRestrictionCheck/blob/main/check.sh) 和 [UnlockTests](https://github.com/oneclickvirt/UnlockTests/tree/main/transnation)，不能替代真实账号验证。`NativeProxyProviderTests` 另验证表单小时数与原生整数秒往返。
 
 `ProxyPanelToolsTests` 覆盖嵌套组、成员排序与清空 `proxies`、删除依赖、通用订阅默认值与重命名/全参数编辑、重复轮询不计数、当前项保护及站点的控制器响应分类。`ProxyProviderIntegrationTests` 另用独立核心、仅监听 loopback 的 HTTP 失败入口及 SOCKS 转发，验证实际新增或移除子组、删除组、重命名提供商、直连失败后的代理拉取、节点前缀生效和两次失败时的文件快照。检测测试不请求真实站点或用户的订阅链接。
 

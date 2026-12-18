@@ -52,4 +52,21 @@ enum ReachabilitySite: String, CaseIterable, Identifiable, Sendable {
 enum SiteCheckResult: Equatable, Sendable {
     case reachable(Int), timeout, unreachable, controllerError
     case regionSupported(String), regionRestricted(String?), indeterminate, proxyUnavailable, proxyAuthRequired
+    case unconfirmed(RegionCheckIssue)
+}
+
+enum RegionCheckIssue: Equatable, Sendable {
+    case login, verification, missingRegion, missingFlag(String), flagOff, conflicting, invalidResponse
+
+    var titleKey: String {
+        switch self {
+        case .login: "ui.sites.issue.login"
+        case .verification: "ui.sites.issue.verification"
+        case .missingRegion: "ui.sites.issue.region"
+        case .missingFlag: "ui.sites.issue.flag"
+        case .flagOff: "ui.sites.issue.flag_off"
+        case .conflicting: "ui.sites.issue.conflict"
+        case .invalidResponse: "ui.sites.issue.response"
+        }
+    }
 }

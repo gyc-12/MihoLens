@@ -33,12 +33,16 @@ struct BatchAIUnlockView: TranslatingView {
     @State private var searchQuery: String = ""
 
     @State private var items: [BatchUnlockNodeItem] = []
+    @State private var retryBackup: [String: BatchUnlockStatus] = [:]
     @State private var skippedTimedOutCount: Int = 0
     @State private var isStartingCore: Bool = false
     @State private var activeWorkerCount: Int = 0
     @State private var hasRunOnce: Bool = false
     @State private var errorMessage: String?
     @State private var switchingNode: String?
+    @State private var selectedDestination: String?
+    @State private var probeSession: UUID?
+    @State private var probeGeneration: Int?
     @State private var probeTask: Task<Void, Never>?
     @State private var probeRunID = BatchProbeRunID()
 
@@ -94,9 +98,16 @@ struct BatchAIUnlockView: TranslatingView {
         return self.proxyStore.proxyProvidersDetail[name]
     }
 
-    private var isSelectableGroup: Bool {
-        guard let type = self.currentGroup?.type?.lowercased() else { return false }
-        return ["selector", "select", "urltest", "url-test", "fallback"].contains(type)
+    private var hasCurrentResults: Bool {
+        self.probeSession == self.appViewModel.controllerSessionID
+            && self.probeGeneration == self.appViewModel.proxyProviderPresentationGeneration
+            && !self.appViewModel.isRemoteTarget
+    }
+
+    private var destinations: [BatchUnlockDestination] {
+        guard self.hasCurrentResults, self.appViewModel.processManager.isRunning else { return [] }
+        return BatchUnlockDestination.choices(groups: self.groups, source: self.resolvedSource,
+                                              providers: self.proxyStore.proxyProvidersDetail, items: self.items)
     }
 
     private var sortedItems: [BatchUnlockNodeItem] {
@@ -208,7 +219,7 @@ struct BatchAIUnlockView: TranslatingView {
                     .disabled(!self.canStartProbe)
                 }
 
-                if self.unlockedCount > 0 {
+                if self.hasCurrentResults && self.unlockedCount > 0 {
                     Button {
                         self.appViewModel.copyUnlockedNodes(self.unlockedNodeNames, target: self.target)
                     } label: {
@@ -235,10 +246,12 @@ struct BatchAIUnlockView: TranslatingView {
         }
         .onAppear {
             self.selectedSource = self.resolvedSource
+            self.selectedDestination = self.currentGroup?.name
             self.syncPendingItemsFromSelection()
         }
         .onChange(of: self.resolvedSource) { _ in
             self.stopProbe()
+            self.selectedDestination = self.currentGroup?.name
             self.hasRunOnce = false
             self.errorMessage = nil
             self.filter = .all
@@ -256,6 +269,8 @@ struct BatchAIUnlockView: TranslatingView {
             guard !self.isRunning else { return }
             self.hasRunOnce = false
             self.errorMessage = nil
+            self.filter = .all
+            self.searchQuery = ""
             self.syncPendingItemsFromSelection()
         }
         .onDisappear {
@@ -265,6 +280,7 @@ struct BatchAIUnlockView: TranslatingView {
 
     private var canStartProbe: Bool {
         self.appViewModel.canRunBatchAIUnlock
+            && self.switchingNode == nil
             && self.resolvedSource != nil
             && !self.currentSelection.nodes.isEmpty
     }
@@ -304,7 +320,7 @@ struct BatchAIUnlockView: TranslatingView {
                         }
                     }
                     .labelsHidden()
-                    .disabled(self.isRunning)
+                    .disabled(self.isRunning || self.switchingNode != nil)
                 } else {
                     Text(self.tr("ui.empty.proxy_groups"))
                         .font(.app(size: T.FontSize.callout))
@@ -324,7 +340,7 @@ struct BatchAIUnlockView: TranslatingView {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .disabled(self.isRunning)
+                .disabled(self.isRunning || self.switchingNode != nil)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -336,7 +352,7 @@ struct BatchAIUnlockView: TranslatingView {
                         .font(.app(size: T.FontSize.callout, weight: .medium))
                 }
                 .toggleStyle(.checkbox)
-                .disabled(self.isRunning)
+                .disabled(self.isRunning || self.switchingNode != nil)
 
                 if self.skippedTimedOutCount > 0 {
                     SemanticTag(
@@ -347,7 +363,7 @@ struct BatchAIUnlockView: TranslatingView {
 
                 Spacer(minLength: 0)
 
-                Text(self.tr("ui.batch_unlock.node_count", self.currentSelection.nodes.count))
+                Text(self.tr("ui.batch_unlock.node_count", self.hasRunOnce ? self.items.count : self.currentSelection.nodes.count))
                     .font(.appMono(size: T.FontSize.caption, weight: .medium))
                     .foregroundStyle(.secondary)
             }
@@ -359,7 +375,7 @@ struct BatchAIUnlockView: TranslatingView {
                     symbol: "exclamationmark.triangle")
             } else {
                 SheetNote(
-                    text: self.tr("ui.batch_unlock.isolation_note"),
+                    text: self.tr(self.target == .geminiAndGoogle ? "ui.batch_unlock.dual_note" : "ui.batch_unlock.isolation_note"),
                     tint: self.nativeInfo,
                     symbol: "lock.shield")
             }
@@ -378,7 +394,10 @@ struct BatchAIUnlockView: TranslatingView {
     }
 
     private var resultsCard: some View {
-        VStack(alignment: .leading, spacing: T.space8) {
+        let choices = self.destinations
+        let destination = choices.first { $0.id == self.selectedDestination }
+        let rows = self.filteredItems
+        return VStack(alignment: .leading, spacing: T.space8) {
             HStack(spacing: T.space8) {
                 AppSectionHeader(
                     self.tr("ui.batch_unlock.results_title"),
@@ -393,6 +412,13 @@ struct BatchAIUnlockView: TranslatingView {
                                 .font(.app(size: T.FontSize.caption, weight: .medium))
                                 .foregroundStyle(self.nativeInfo)
                         }
+                    } else if self.failedCount > 0 {
+                        Button(self.tr("ui.batch_unlock.retry_failed", self.failedCount)) {
+                            self.startProbe(retryOnly: true)
+                        }
+                        .buttonStyle(.link)
+                        .controlSize(.small)
+                        .disabled(!self.canStartProbe || !self.hasCurrentResults)
                     }
                 }
             }
@@ -401,6 +427,24 @@ struct BatchAIUnlockView: TranslatingView {
                 ProgressView(value: Double(self.completedCount), total: Double(max(1, self.items.count)))
                     .progressViewStyle(.linear)
                     .tint(self.unlockedCount > 0 ? self.nativePositive : self.nativeInfo)
+            }
+
+            if self.hasRunOnce && !self.hasCurrentResults {
+                SheetNote(text: self.tr("ui.batch_unlock.stale"), tint: self.nativeWarning)
+            } else if self.unlockedCount > 0 {
+                if choices.isEmpty {
+                    SheetNote(text: self.tr("ui.batch_unlock.no_destination"))
+                } else {
+                    Picker(self.tr("ui.batch_unlock.destination"), selection: Binding(
+                        get: { destination?.id }, set: { self.selectedDestination = $0 })) {
+                        Text(self.tr("ui.batch_unlock.choose_destination")).tag(nil as String?)
+                        ForEach(choices) { choice in
+                            Text(verbatim: "\(choice.id) (\(choice.eligible.count))").tag(Optional(choice.id))
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(self.switchingNode != nil)
+                }
             }
 
             HStack(spacing: T.space4) {
@@ -437,7 +481,7 @@ struct BatchAIUnlockView: TranslatingView {
                 self.filterTextField(self.tr("ui.batch_unlock.search_placeholder"), text: self.$searchQuery)
             }
 
-            if self.filteredItems.isEmpty {
+            if rows.isEmpty {
                 HStack(spacing: T.space8) {
                     Text(self.tr("ui.batch_unlock.empty_filtered"))
                         .font(.app(size: T.FontSize.callout))
@@ -455,13 +499,13 @@ struct BatchAIUnlockView: TranslatingView {
                 .padding(.vertical, T.space8)
             } else {
                 LazyVStack(spacing: 0) {
-                    let rows = self.filteredItems
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                         let googleBadge = self.googleBadge(for: item.status)
                         BatchUnlockResultRow(
                             item: item,
-                            isCurrentSelection: item.nodeName == self.currentGroup?.now,
-                            canSwitch: self.isSelectableGroup,
+                            isCurrentSelection: item.nodeName == destination?.current,
+                            canSwitch: destination?.eligible.contains(item.nodeName) == true,
+                            switchBusy: self.switchingNode != nil,
                             isSwitching: self.switchingNode == item.nodeName,
                             showsDivider: index < rows.count - 1,
                             secondaryLabel: googleBadge?.label,
@@ -472,7 +516,7 @@ struct BatchAIUnlockView: TranslatingView {
                             useLabel: self.tr("ui.batch_unlock.use_node"),
                             inUseLabel: self.tr("ui.batch_unlock.in_use"))
                         {
-                            self.switchToNode(item.nodeName)
+                            if let destination { self.switchToNode(item.nodeName, group: destination.id) }
                         }
                     }
                 }
@@ -489,14 +533,16 @@ struct BatchAIUnlockView: TranslatingView {
         }
     }
 
-    private func startProbe() {
+    private func startProbe(retryOnly: Bool = false) {
+        guard !retryOnly || self.hasCurrentResults else { return }
         self.stopProbe()
         self.errorMessage = nil
 
         let selection = self.currentSelection
+        let nodes = retryOnly ? BatchUnlockCandidateBuilder.retryNodes(from: self.items, candidates: selection.nodes) : selection.nodes
         self.skippedTimedOutCount = selection.skippedTimedOutCount
-        guard !selection.nodes.isEmpty else {
-            self.items = []
+        guard !nodes.isEmpty else {
+            if !retryOnly { self.items = [] }
             self.errorMessage = self.emptyNodesMessage
             return
         }
@@ -512,16 +558,27 @@ struct BatchAIUnlockView: TranslatingView {
             return
         }
 
-        self.items = selection.nodes.enumerated().map { idx, node in
-            BatchUnlockNodeItem(nodeName: node, orderIndex: idx, status: .pending)
+        if retryOnly {
+            let retry = Set(nodes)
+            for index in self.items.indices where retry.contains(self.items[index].nodeName) {
+                self.retryBackup[self.items[index].nodeName] = self.items[index].status
+                self.items[index].status = .pending
+            }
+            self.filter = .all
+            self.searchQuery = ""
+        } else {
+            self.items = nodes.enumerated().map { idx, node in
+                BatchUnlockNodeItem(nodeName: node, orderIndex: idx, status: .pending)
+            }
         }
+        self.probeSession = self.appViewModel.controllerSessionID
+        self.probeGeneration = self.appViewModel.proxyProviderPresentationGeneration
         self.isRunning = true
         self.isStartingCore = true
         self.activeWorkerCount = 0
         self.hasRunOnce = true
 
         let target = self.target
-        let nodes = selection.nodes
         let providerName = self.resolvedSource?.providerName
         let runID = self.probeRunID.renew()
         self.probeTask = Task {
@@ -541,6 +598,7 @@ struct BatchAIUnlockView: TranslatingView {
                     self.probeRunID.ifCurrent(runID) {
                         self.isRunning = false
                         self.isStartingCore = false
+                        self.retryBackup = [:]
                         self.probeTask = nil
                     }
                 }
@@ -579,9 +637,11 @@ struct BatchAIUnlockView: TranslatingView {
         self.isRunning = false
         self.isStartingCore = false
         self.probeTask = nil
-        for idx in self.items.indices where self.items[idx].status == .checking {
-            self.items[idx].status = .pending
+        for idx in self.items.indices where !self.items[idx].status.isFinished {
+            let name = self.items[idx].nodeName
+            self.items[idx].status = self.retryBackup[name] ?? .pending
         }
+        self.retryBackup = [:]
     }
 
     private func apply(_ event: BatchAIUnlockEvent) {
@@ -605,12 +665,18 @@ struct BatchAIUnlockView: TranslatingView {
         }
     }
 
-    private func switchToNode(_ nodeName: String) {
-        guard let group = self.currentGroup, self.isSelectableGroup, self.switchingNode == nil else { return }
+    private func switchToNode(_ nodeName: String, group: String) {
+        guard self.switchingNode == nil, let session = self.probeSession else { return }
         self.switchingNode = nodeName
         Task {
-            await self.appViewModel.switchProxy(group: group.name, target: nodeName)
-            self.switchingNode = nil
+            defer { self.switchingNode = nil }
+            guard self.selectedDestination == group, self.appViewModel.isCurrentControllerSession(session),
+                  self.destinations.contains(where: { $0.id == group && $0.eligible.contains(nodeName) }) else { return }
+            self.errorMessage = nil
+            await self.appViewModel.switchProxy(group: group, target: nodeName)
+            if self.appViewModel.isCurrentControllerSession(session), self.proxyStore.groupSelections[group] != nodeName {
+                self.errorMessage = self.tr("ui.batch_unlock.switch_unconfirmed", group, nodeName)
+            }
         }
     }
 
@@ -626,7 +692,11 @@ struct BatchAIUnlockView: TranslatingView {
             return (label, self.nativeWarning)
         case .indeterminate:
             return (self.tr("ui.batch_unlock.google_unknown_short"), self.nativeSecondaryLabel)
-        case .timeout, .unreachable, .proxyUnavailable, .proxyAuthRequired, .controllerError:
+        case let .unconfirmed(issue):
+            return ("Google · " + self.tr(issue.titleKey), self.nativeWarning)
+        case .timeout:
+            return ("Google · " + self.tr("ui.common.timeout"), self.nativeCritical)
+        case .unreachable, .proxyUnavailable, .proxyAuthRequired, .controllerError:
             return (self.tr("ui.batch_unlock.google_error_short"), self.nativeCritical)
         case let .reachable(ms):
             return (self.tr("ui.common.latency_ms", ms), self.nativePositive)
@@ -640,68 +710,30 @@ struct BatchAIUnlockView: TranslatingView {
         case .checking:
             return self.tr("ui.batch_unlock.status.checking")
         case let .completed(result, googleLocation, _):
-            if self.target == .googleLocation {
-                switch result {
-                case let .regionSupported(code):
-                    return self.tr("ui.batch_unlock.google_clean", code)
-                case .regionRestricted("CN"):
-                    return self.tr("ui.batch_unlock.google_cn")
-                case let .regionRestricted(code):
-                    return code.map { self.tr("ui.sites.restricted_region", $0) } ?? self.tr("ui.sites.restricted")
-                case .indeterminate:
-                    return self.tr("ui.sites.indeterminate")
-                case .timeout:
-                    return self.tr("ui.common.timeout")
-                case .unreachable:
-                    return self.tr("ui.sites.unreachable")
-                case .proxyUnavailable:
-                    return self.tr("ui.sites.proxy_unavailable")
-                case .proxyAuthRequired:
-                    return self.tr("ui.sites.proxy_auth_required")
-                case .controllerError:
-                    return self.tr("ui.sites.controller_error")
-                case let .reachable(ms):
-                    return self.tr("ui.common.latency_ms", ms)
-                }
-            }
-            if googleLocation != nil {
-                switch result {
-                case let .regionSupported(code):
-                    return self.tr("ui.batch_unlock.gemini_supported_short", code)
-                case let .regionRestricted(code):
-                    return code.map { self.tr("ui.batch_unlock.gemini_restricted_short", $0) }
-                        ?? self.tr("ui.batch_unlock.gemini_restricted_plain")
-                case .indeterminate:
-                    return self.tr("ui.batch_unlock.gemini_unknown_short")
-                case .timeout:
-                    return self.tr("ui.common.timeout")
-                case .unreachable:
-                    return self.tr("ui.sites.unreachable")
-                case .proxyUnavailable:
-                    return self.tr("ui.sites.proxy_unavailable")
-                case .proxyAuthRequired:
-                    return self.tr("ui.sites.proxy_auth_required")
-                case .controllerError:
-                    return self.tr("ui.sites.controller_error")
-                case let .reachable(ms):
-                    return self.tr("ui.common.latency_ms", ms)
-                }
-            }
+            let prefix = googleLocation == nil ? "" : "Gemini · "
             switch result {
+            case let .unconfirmed(issue): return prefix + self.tr(issue.titleKey)
             case let .regionSupported(code):
+                if googleLocation != nil { return self.tr("ui.batch_unlock.gemini_supported_short", code) }
+                if self.target == .googleLocation { return self.tr("ui.batch_unlock.google_clean", code) }
                 return self.tr("ui.sites.supported", code)
             case let .regionRestricted(code):
+                if googleLocation != nil {
+                    return code.map { self.tr("ui.batch_unlock.gemini_restricted_short", $0) }
+                        ?? self.tr("ui.batch_unlock.gemini_restricted_plain")
+                }
+                if self.target == .googleLocation && code == "CN" { return self.tr("ui.batch_unlock.google_cn") }
                 if let code {
                     return self.tr("ui.sites.restricted_region", code)
                 } else {
                     return self.tr("ui.sites.restricted")
                 }
             case .indeterminate:
-                return self.tr("ui.sites.indeterminate")
+                return self.tr(googleLocation == nil ? "ui.sites.indeterminate" : "ui.batch_unlock.gemini_unknown_short")
             case .timeout:
-                return self.tr("ui.common.timeout")
+                return prefix + self.tr("ui.common.timeout")
             case .unreachable:
-                return self.tr("ui.sites.unreachable")
+                return prefix + self.tr("ui.sites.unreachable")
             case .proxyUnavailable:
                 return self.tr("ui.sites.proxy_unavailable")
             case .proxyAuthRequired:
@@ -728,7 +760,7 @@ struct BatchAIUnlockView: TranslatingView {
                 self.nativeCritical
             case .regionRestricted:
                 self.nativeWarning
-            case .indeterminate:
+            case .indeterminate, .unconfirmed:
                 self.nativeSecondaryLabel
             case .timeout, .unreachable, .proxyUnavailable, .proxyAuthRequired, .controllerError:
                 self.nativeCritical
@@ -758,6 +790,7 @@ private struct BatchUnlockResultRow: View {
     let item: BatchUnlockNodeItem
     let isCurrentSelection: Bool
     let canSwitch: Bool
+    let switchBusy: Bool
     let isSwitching: Bool
     let showsDivider: Bool
     let secondaryLabel: String?
@@ -776,15 +809,23 @@ private struct BatchUnlockResultRow: View {
             self.leadingIcon
                 .frame(width: 16, height: 16)
 
-            HStack(spacing: T.space4) {
-                Text(self.item.nodeName)
-                    .font(.app(size: T.FontSize.callout, weight: self.isCurrentSelection ? .semibold : .medium))
-                    .foregroundStyle(nativePrimaryLabel)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(self.item.nodeName)
-                if self.isCurrentSelection {
-                    SemanticTag(text: self.currentLabel, tint: nativeAccent, monospaced: false)
+            VStack(alignment: .leading, spacing: T.space4) {
+                HStack(spacing: T.space4) {
+                    Text(verbatim: self.item.nodeName)
+                        .font(.app(size: T.FontSize.callout, weight: self.isCurrentSelection ? .semibold : .medium))
+                        .foregroundStyle(nativePrimaryLabel)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(self.item.nodeName)
+                    if self.isCurrentSelection && !self.canSwitch {
+                        SemanticTag(text: self.currentLabel, tint: nativeAccent, monospaced: false)
+                    }
+                }
+                if let secondaryLabel = self.secondaryLabel, let secondaryTint = self.secondaryTint {
+                    HStack(spacing: T.space4) {
+                        SemanticTag(text: self.statusLabel, tint: self.statusTint, monospaced: false)
+                        SemanticTag(text: secondaryLabel, tint: secondaryTint, monospaced: false)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -797,13 +838,10 @@ private struct BatchUnlockResultRow: View {
                     .fixedSize()
             }
 
-            if let secondaryLabel = self.secondaryLabel, let secondaryTint = self.secondaryTint {
-                SemanticTag(text: secondaryLabel, tint: secondaryTint, monospaced: false)
+            if self.secondaryLabel == nil {
+                SemanticTag(text: self.statusLabel, tint: self.statusTint, monospaced: false)
                     .fixedSize()
             }
-
-            SemanticTag(text: self.statusLabel, tint: self.statusTint, monospaced: false)
-                .fixedSize()
 
             if self.canSwitch {
                 if self.isCurrentSelection {
@@ -827,13 +865,13 @@ private struct BatchUnlockResultRow: View {
                         }
                         .padding(.horizontal, T.space6)
                         .padding(.vertical, T.space2)
-                        .foregroundStyle(self.item.status.isUnlocked ? nativeAccent : nativeSecondaryLabel)
+                        .foregroundStyle(nativeAccent)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(self.item.status.isUnlocked ? nativeAccent.opacity(0.12) : nativeBadgeFill))
+                                .fill(nativeAccent.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
-                    .disabled(self.isSwitching)
+                    .disabled(self.switchBusy)
                     .fixedSize()
                 }
             }
@@ -867,6 +905,9 @@ private struct BatchUnlockResultRow: View {
                 Image(systemName: "xmark.octagon.fill")
                     .font(.app(size: T.FontSize.callout, weight: .semibold))
                     .foregroundStyle(nativeCritical)
+            } else if self.item.status.isFailureOrIndeterminate, case .regionSupported = result {
+                Image(systemName: "questionmark.circle")
+                    .foregroundStyle(nativeWarning)
             } else {
                 switch result {
                 case .regionSupported, .reachable:
@@ -877,7 +918,7 @@ private struct BatchUnlockResultRow: View {
                     Image(systemName: "xmark.octagon.fill")
                         .font(.app(size: T.FontSize.callout, weight: .semibold))
                         .foregroundStyle(nativeWarning)
-                case .indeterminate:
+                case .indeterminate, .unconfirmed:
                     Image(systemName: "questionmark.circle")
                         .font(.app(size: T.FontSize.callout, weight: .medium))
                         .foregroundStyle(nativeSecondaryLabel)

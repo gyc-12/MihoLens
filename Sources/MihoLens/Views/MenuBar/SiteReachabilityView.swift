@@ -353,6 +353,7 @@ private struct SiteCheckRows<RoutePicker: View>: TranslatingView {
         case let .regionSupported(code): Text(tr("ui.sites.region_supported", code)).foregroundStyle(nativePositive)
         case let .regionRestricted(code): Text(code.map { tr("ui.sites.region_blocked_code", $0) } ?? tr("ui.sites.region_blocked")).foregroundStyle(nativeCritical)
         case .indeterminate: Text(tr("ui.sites.region_unknown")).foregroundStyle(nativeWarning)
+        case let .unconfirmed(issue): Text(tr(issue.titleKey)).foregroundStyle(nativeWarning)
         case .proxyUnavailable: Text(tr("ui.sites.proxy_unavailable")).foregroundStyle(nativeWarning)
         case .proxyAuthRequired: Text(tr("ui.sites.proxy_auth")).foregroundStyle(nativeWarning)
         case let .reachable(delay): Text(tr("ui.sites.reachable", delay)).foregroundStyle(nativePositive)

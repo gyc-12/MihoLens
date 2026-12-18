@@ -6,11 +6,22 @@ struct GeminiPage: Sendable {
     let contentType: String
     let html: String
 
+    var accessIssue: RegionCheckIssue? {
+        switch url.host?.lowercased() {
+        case "accounts.google.com": return .login
+        case "consent.google.com", "consent.youtube.com": return .verification
+        default: break
+        }
+        if status == 429 || url.path == "/sorry" || url.path.hasPrefix("/sorry/") { return .verification }
+        return nil
+    }
+
     var regionResult: SiteCheckResult {
+        if let accessIssue { return .unconfirmed(accessIssue) }
         let mediaType = contentType.lowercased().components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces)
         guard url.scheme == "https", url.host?.lowercased() == "gemini.google.com",
               mediaType == "text/html",
-              status == 200 || status == 403 else { return .indeterminate }
+              status == 200 || status == 403 || status == 451 else { return .unconfirmed(.invalidResponse) }
         let text = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)&(?:apos|rsquo|#39|#x27|#8217);|’"#, with: "'", options: .regularExpression)
@@ -23,16 +34,22 @@ struct GeminiPage: Sendable {
         if text.range(of: denial, options: .regularExpression) != nil { return .regionRestricted(region) }
         let allowedPath = ["", "/", "/app", "/app/"].contains(url.path)
             || url.path.range(of: #"^/u/\d+/app/?$"#, options: .regularExpression) != nil
-        guard allowedPath else { return .indeterminate }
-        let interstitials = ["unusual traffic", "verify you are human", "before you continue to Google", "Sign in - Google Accounts", "Sign in – Google Accounts"]
-        guard status == 200, let region, !["ZZZ", "XXX", "UNK"].contains(region),
-              !interstitials.contains(where: text.localizedCaseInsensitiveContains) else { return .indeterminate }
-        if ["CHN", "RUS", "BLR", "CUB", "IRN", "PRK", "SYR", "HKG", "MAC"].contains(region) { return .regionRestricted(region) }
-        let positiveFlag = #"(?:\b45631641\s*,\s*null\s*,\s*true\b|"45631641"\s*:\s*true\b)"#
-        let negativeFlag = #"(?:\b45631641\s*,\s*null\s*,\s*false\b|"45631641"\s*:\s*false\b)"#
-        guard bootstrap.range(of: denial, options: .regularExpression) == nil,
-              bootstrap.range(of: positiveFlag, options: .regularExpression) != nil,
-              bootstrap.range(of: negativeFlag, options: .regularExpression) == nil else { return .indeterminate }
+        guard allowedPath else { return .unconfirmed(.invalidResponse) }
+        if text.trimmed == "Sign in to Google" || ["Sign in - Google Accounts", "Sign in – Google Accounts"].contains(where: text.localizedCaseInsensitiveContains) {
+            return .unconfirmed(.login)
+        }
+        let interstitials = ["unusual traffic", "verify you are human", "before you continue to Google", "not a robot", "异常流量", "人机验证"]
+        if interstitials.contains(where: text.localizedCaseInsensitiveContains) { return .unconfirmed(.verification) }
+        guard status == 200 else { return .unconfirmed(.invalidResponse) }
+        if let region, ["CHN", "RUS", "BLR", "CUB", "IRN", "PRK", "SYR", "HKG", "MAC"].contains(region) { return .regionRestricted(region) }
+        let flagPattern = #/(?:\b(?:45631641|45617354)\s*,\s*null\s*,\s*|"(?:45631641|45617354)"\s*:\s*)(true|false)\b/#
+        let flags = Set(bootstrap.matches(of: flagPattern).map { String($0.output.1) })
+        guard regions.count <= 1, flags.count <= 1, bootstrap.range(of: denial, options: .regularExpression) == nil else {
+            return .unconfirmed(.conflicting)
+        }
+        if flags.contains("false") { return .unconfirmed(.flagOff) }
+        guard let region, !["ZZZ", "XXX", "UNK"].contains(region) else { return .unconfirmed(.missingRegion) }
+        guard flags.contains("true") else { return .unconfirmed(.missingFlag(region)) }
         return .regionSupported(region)
     }
 }
@@ -78,19 +95,17 @@ struct GoogleLocationEvaluation: Sendable {
 
     var regionResult: SiteCheckResult {
         let host = page.url.host?.lowercased() ?? ""
+        guard page.url.scheme == "https" else { return .unconfirmed(.invalidResponse) }
         if host == "google.cn" || host.hasSuffix(".google.cn") {
             return .regionRestricted("CN")
         }
+        if let issue = page.accessIssue { return .unconfirmed(issue) }
         let mediaType = page.contentType.lowercased().components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces)
-        guard page.url.scheme == "https",
-              host == "youtube.com" || host.hasSuffix(".youtube.com"),
+        guard ["youtube.com", "www.youtube.com", "m.youtube.com"].contains(host),
               page.status == 200,
               mediaType == "text/html"
         else {
-            return .indeterminate
-        }
-        if page.html.localizedCaseInsensitiveContains("www.google.cn") {
-            return .regionRestricted("CN")
+            return .unconfirmed(.invalidResponse)
         }
         let interstitials = [
             "unusual traffic",
@@ -99,43 +114,23 @@ struct GoogleLocationEvaluation: Sendable {
             "before you continue to google",
         ]
         let lower = page.html.lowercased()
-        if host == "consent.youtube.com" || interstitials.contains(where: lower.contains) {
-            return .indeterminate
+        if interstitials.contains(where: lower.contains) {
+            return .unconfirmed(.verification)
         }
-
-        let region = self.extractedRegionCode
-        if region == "CN" {
+        if lower.contains("www.google.cn") {
             return .regionRestricted("CN")
         }
-        if let region {
-            return .regionSupported(region)
+        let data = page.html.replacingOccurrences(of: #"\""#, with: "\"")
+        let primary = #/"(?:INNERTUBE_CONTEXT_GL|contentRegion)"\s*:\s*"([a-zA-Z]{2})"/#
+        let alternate = #/"(?:gl|countryCode)"\s*:\s*"([a-zA-Z]{2})"/#
+        for pattern in [primary, alternate] {
+            let regions = Set(data.matches(of: pattern).map { $0.output.1.uppercased() })
+            guard regions.count <= 1 else { return .unconfirmed(.conflicting) }
+            guard let region = regions.first else { continue }
+            guard !["ZZ", "XX", "UN"].contains(region) else { return .unconfirmed(.missingRegion) }
+            return region == "CN" ? .regionRestricted("CN") : .regionSupported(region)
         }
-        if lower.contains("premium is not available in your country") {
-            return .regionRestricted(nil)
-        }
-        return .indeterminate
-    }
-
-    private var extractedRegionCode: String? {
-        let patterns = [
-            #"\"INNERTUBE_CONTEXT_GL\"\s*:\s*\"([A-Za-z]{2})\""#,
-            #"\"contentRegion\"\s*:\s*\"([A-Za-z]{2})\""#,
-            #"\"gl\"\s*:\s*\"([A-Za-z]{2})\""#,
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let range = NSRange(page.html.startIndex..<page.html.endIndex, in: page.html)
-            if let match = regex.firstMatch(in: page.html, range: range),
-               match.numberOfRanges > 1,
-               let codeRange = Range(match.range(at: 1), in: page.html)
-            {
-                let code = String(page.html[codeRange]).uppercased()
-                if !["ZZ", "XX", "UN"].contains(code) {
-                    return code
-                }
-            }
-        }
-        return nil
+        return .unconfirmed(.missingRegion)
     }
 }
 
@@ -143,6 +138,7 @@ enum GeminiRegionProbe {
     static let url = "https://gemini.google.com/app"
     private static let homepage = "https://gemini.google.com/"
     static let googleLocationURL = "https://www.youtube.com/premium"
+    private static let youtubeHomepage = "https://www.youtube.com/"
     static let chatGPTURL = "https://chatgpt.com/"
     static let chatGPTTraceURL = "https://chatgpt.com/cdn-cgi/trace"
     private static let youtubeConsentCookie =
@@ -162,17 +158,25 @@ enum GeminiRegionProbe {
         do {
             let entry = try await fetch(proxy, url)
             let result = entry.regionResult
-            guard result == .indeterminate, entry.url.host?.lowercased() == "accounts.google.com" else { return result }
-            try Task.checkCancellation()
-            if let publicPage = try? await fetch(proxy, homepage), case let .regionRestricted(code) = publicPage.regionResult {
-                return .regionRestricted(code)
+            switch result {
+            case .unconfirmed(.login), .unconfirmed(.missingRegion), .unconfirmed(.missingFlag): break
+            default: return result
             }
-            return .indeterminate
+            guard entry.url.absoluteString != homepage else { return result }
+            try Task.checkCancellation()
+            guard let publicPage = try? await fetch(proxy, homepage) else { return result }
+            let second = publicPage.regionResult
+            if case .regionRestricted = second { return second }
+            guard result != .unconfirmed(.login), case let .regionSupported(code) = second else { return result }
+            if case let .unconfirmed(.missingFlag(firstCode)) = result, firstCode != code {
+                return .unconfirmed(.conflicting)
+            }
+            return second
         }
         catch URLError.timedOut { return .timeout }
         catch URLError.cannotConnectToHost { return .proxyUnavailable }
         catch URLError.userAuthenticationRequired { return .proxyAuthRequired }
-        catch URLError.cannotParseResponse { return .indeterminate }
+        catch URLError.cannotParseResponse { return .unconfirmed(.invalidResponse) }
         catch { return .unreachable }
     }
 
@@ -180,12 +184,16 @@ enum GeminiRegionProbe {
                                   fetch: @Sendable (URL, String) async throws -> GeminiPage = fetchPage) async -> SiteCheckResult {
         do {
             let page = try await fetch(proxy, googleLocationURL)
-            return GoogleLocationEvaluation(page: page).regionResult
+            let result = GoogleLocationEvaluation(page: page).regionResult
+            guard result == .unconfirmed(.missingRegion), page.url.absoluteString != youtubeHomepage else { return result }
+            try Task.checkCancellation()
+            guard let fallback = try? await fetch(proxy, youtubeHomepage) else { return result }
+            return GoogleLocationEvaluation(page: fallback).regionResult
         }
         catch URLError.timedOut { return .timeout }
         catch URLError.cannotConnectToHost { return .proxyUnavailable }
         catch URLError.userAuthenticationRequired { return .proxyAuthRequired }
-        catch URLError.cannotParseResponse { return .indeterminate }
+        catch URLError.cannotParseResponse { return .unconfirmed(.invalidResponse) }
         catch { return .unreachable }
     }
 

@@ -206,7 +206,7 @@ struct NativePanelVisualTests {
                     let context = ProxyProviderEditorContext(document: providerDocument, operation: operation, entry: entry,
                                                              isSubscription: true, willReload: true)
                     try self.render(ProxyProviderEditorView(context: context), model: model,
-                                    size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: operation == .add ? 460 : 440),
+                                    size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: operation == .add || operation == .edit ? 540 : 440),
                                     scheme: scheme, path: directory.appendingPathComponent("sheet-provider-\(operation)-\(suffix)"))
                 }
                 try self.render(ProxyGroupDetailView(name: "OpenAI"), model: model,
@@ -308,7 +308,7 @@ struct NativePanelVisualTests {
             mixed-port: 7890
             find-process-mode: off
             proxy-providers:
-              Personal: {type: http, url: 'https://example.invalid/personal'}
+              Personal: {type: http, url: 'https://example.invalid/personal', interval: 5400}
               Travel: {type: http, url: 'https://example.invalid/travel'}
             proxy-groups:
               - {name: 自动选择, type: url-test, include-all-providers: true}

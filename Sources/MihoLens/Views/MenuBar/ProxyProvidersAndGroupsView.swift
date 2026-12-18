@@ -471,6 +471,10 @@ extension ProxyTabView {
             .nativeContextMenu {
                 self.proxyGroupRowContextMenu(for: group)
             }
+            self.compactAsyncIconButton(symbol: "sparkles", label: tr("ui.batch_unlock.menu_action"), tint: nativeIndigo,
+                                        size: 22, fontSize: T.FontSize.callout, isRevealed: revealed) {
+                appViewModel.networkCheckContext = .batch(.group(group.name))
+            }
             self.compactAsyncIconButton(symbol: "gauge", label: tr("ui.action.test_latency"), tint: nativeTeal,
                                         isLoading: testing, size: 22, fontSize: T.FontSize.callout, isRevealed: revealed) {
                 await appViewModel.refreshGroupLatency(group)

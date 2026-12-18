@@ -6,7 +6,7 @@ struct ProxyProviderEditorView: TranslatingView {
     let context: ProxyProviderEditorContext
     @State private var name: String
     @State private var url: String
-    @State private var interval: String
+    @State private var updateHours: String
     @State private var healthURL: String
     @State private var healthInterval: String
     @State private var options: SubscriptionOptions
@@ -24,7 +24,7 @@ struct ProxyProviderEditorView: TranslatingView {
         if context.operation == .edit, let entry = context.entry {
             self._name = State(initialValue: entry.name)
             self._url = State(initialValue: entry.url ?? "")
-            self._interval = State(initialValue: entry.interval.map(String.init) ?? "")
+            self._updateHours = State(initialValue: entry.interval.map(SubscriptionOptions.updateHours) ?? "")
             self._healthURL = State(initialValue: entry.healthCheckURL ?? "")
             self._healthInterval = State(initialValue: String(entry.options.healthInterval))
             self._options = State(initialValue: entry.options)
@@ -33,7 +33,7 @@ struct ProxyProviderEditorView: TranslatingView {
             let defaults = SubscriptionOptions()
             self._name = State(initialValue: "")
             self._url = State(initialValue: "")
-            self._interval = State(initialValue: String(SubscriptionOptions.defaultInterval))
+            self._updateHours = State(initialValue: SubscriptionOptions.updateHours(seconds: SubscriptionOptions.defaultInterval))
             self._healthURL = State(initialValue: SubscriptionOptions.defaultHealthURL)
             self._healthInterval = State(initialValue: String(defaults.healthInterval))
             self._options = State(initialValue: defaults)
@@ -72,7 +72,7 @@ struct ProxyProviderEditorView: TranslatingView {
 
     private var sheetHeight: CGFloat {
         if (context.operation == .add || (context.operation == .edit && isHTTPSubscription)) && showOptions { return 600 }
-        if context.operation == .add || context.operation == .edit { return 460 }
+        if context.operation == .add || context.operation == .edit { return isHTTPSubscription ? 540 : 460 }
         return needsFallback ? 520 : 440
     }
 
@@ -91,13 +91,13 @@ struct ProxyProviderEditorView: TranslatingView {
                         }
                         if isHTTPSubscription {
                             field("ui.proxy_provider.url", text: $url, prompt: "https://…", monospaced: true)
+                            field("ui.proxy_provider.interval", text: $updateHours, monospaced: true)
                         }
                     }.appSectionCard(padding: 12)
                 }
                 if context.operation == .add || (context.operation == .edit && isHTTPSubscription) {
                     DisclosureGroup(tr("ui.proxy_provider.options"), isExpanded: $showOptions) {
                         VStack(alignment: .leading, spacing: 10) {
-                            field("ui.proxy_provider.interval", text: $interval, monospaced: true)
                             Toggle(tr("ui.subscription.health_enabled"), isOn: $options.healthEnabled)
                             field("ui.proxy_provider.healthcheck", text: $healthURL, prompt: SubscriptionOptions.defaultHealthURL, monospaced: true)
                             field("ui.subscription.health_interval", text: $healthInterval, monospaced: true)
@@ -178,9 +178,7 @@ struct ProxyProviderEditorView: TranslatingView {
     }
 
     private func parsedOptions() throws -> (interval: Int?, options: SubscriptionOptions) {
-        let raw = interval.trimmingCharacters(in: .whitespacesAndNewlines)
-        let seconds = Int(raw)
-        guard raw.isEmpty || seconds != nil else { throw NativeProxyProviderError.invalidInterval }
+        let seconds = try SubscriptionOptions.updateSeconds(hours: updateHours)
         let healthSeconds = healthInterval.trimmedNonEmpty ?? String(SubscriptionOptions.defaultHealthInterval)
         guard let parsed = Int(healthSeconds) else { throw NativeProxyProviderError.invalidInterval }
         var draft = options

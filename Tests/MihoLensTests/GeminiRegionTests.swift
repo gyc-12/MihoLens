@@ -33,14 +33,41 @@ struct GeminiRegionTests {
                      jsonPositive.replacingOccurrences(of: "true", with: "false"), jsonPositive + #"{"45631641":false}"#,
                      legacyPositive + #"[9,2,1,200,"CAN"]"#, legacyPositive + "Verify you are human", legacyPositive + "Sign in - Google Accounts",
                      legacyPositive.replacingOccurrences(of: "USA", with: "ZZZ"), legacyPositive + "<script>var msg='Gemini 目前不支持你所在的地区。'</script>"] {
-            #expect(page(html).regionResult == .indeterminate)
+            guard case .unconfirmed = page(html).regionResult else { Issue.record("Expected an unconfirmed result: \(html)"); continue }
         }
-        for url in ["https://accounts.google.com/", "https://consent.google.com/", "https://gemini.google.com/sorry/", "http://gemini.google.com/"] {
-            #expect(page(legacyPositive, url: url).regionResult == .indeterminate)
+        for (url, issue) in [("https://accounts.google.com/", RegionCheckIssue.login), ("https://consent.google.com/", .verification),
+                             ("https://gemini.google.com/sorry/", .verification), ("http://gemini.google.com/", .invalidResponse)] {
+            #expect(page(legacyPositive, url: url).regionResult == .unconfirmed(issue))
         }
-        for status in [302, 401, 403, 429, 500] { #expect(page(legacyPositive, status: status).regionResult == .indeterminate) }
-        #expect(page(legacyPositive, type: "application/json").regionResult == .indeterminate)
-        #expect(page("<script>const translation='Gemini 目前不支持你所在的地区。'</script>").regionResult == .indeterminate)
+        for status in [302, 401, 403, 451, 500] { #expect(page(legacyPositive, status: status).regionResult == .unconfirmed(.invalidResponse)) }
+        #expect(page(legacyPositive, status: 429).regionResult == .unconfirmed(.verification))
+        #expect(page(legacyPositive, type: "application/json").regionResult == .unconfirmed(.invalidResponse))
+        #expect(page("<script>const translation='Gemini 目前不支持你所在的地区。'</script>").regionResult == .unconfirmed(.conflicting))
+    }
+
+    @Test func alternateFlagsAndSameProxyFallbackRequireConsistentEvidence() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:58001"))
+        for fixture in [legacyPositive, jsonPositive] {
+            let alternate = fixture.replacingOccurrences(of: "45631641", with: "45617354")
+            #expect(page(alternate).regionResult == .regionSupported("USA"))
+            #expect(page(alternate + "45631641,null,false").regionResult == .unconfirmed(.conflicting))
+            for code in ["USA", "CAN"] {
+                let result = await GeminiRegionProbe.check(proxy: proxy) { usedProxy, target in
+                    #expect(usedProxy == proxy)
+                    if target == GeminiRegionProbe.url { return page("[0,2,1,200,\"\(code)\"]") }
+                    #expect(target == "https://gemini.google.com/")
+                    return page(alternate, url: target)
+                }
+                #expect(result == (code == "USA" ? .regionSupported("USA") : .unconfirmed(.conflicting)))
+            }
+        }
+        for (body, issue) in [("Verify you are human", RegionCheckIssue.verification), (legacyPositive + "45617354,null,false", .conflicting)] {
+            let result = await GeminiRegionProbe.check(proxy: proxy) { _, target in
+                #expect(target == GeminiRegionProbe.url)
+                return page(body)
+            }
+            #expect(result == .unconfirmed(issue))
+        }
     }
 
     @Test func chatGPTRegionCheckDistinguishesSupportedBlockedAndChallenges() {
@@ -87,7 +114,7 @@ struct GeminiRegionTests {
     }
 
     @Test func loginRedirectCannotBeUpgradedToSuccessByTheMarketingHomepage() async {
-        for (body, expected) in [(jsonPositive, SiteCheckResult.indeterminate), ("Gemini 目前不支持你所在的地区。敬请期待！", .regionRestricted(nil))] {
+        for (body, expected) in [(jsonPositive, SiteCheckResult.unconfirmed(.login)), ("Gemini 目前不支持你所在的地区。敬请期待！", .regionRestricted(nil))] {
             let result = await GeminiRegionProbe.check(client: Controller(config: #"{"port":8000}"#), host: "localhost") { _, target in
                 if target == GeminiRegionProbe.url { return page("Sign in", url: "https://accounts.google.com/signin") }
                 #expect(target == "https://gemini.google.com/")

@@ -127,7 +127,46 @@ struct BatchAIUnlockTests {
             status: 200,
             contentType: "text/html; charset=utf-8",
             html: #"<html><body>Before you continue to YouTube</body></html>"#)
-        #expect(GoogleLocationEvaluation(page: consentWall).regionResult == .indeterminate)
+        #expect(GoogleLocationEvaluation(page: consentWall).regionResult == .unconfirmed(.verification))
+    }
+
+    @Test func googleGeoFallbackDoesNotConfusePremiumAvailabilityWithCN() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:58000"))
+        for (body, expected) in [(#"{"countryCode":"jp"}"#, SiteCheckResult.regionSupported("JP")),
+                                 (#"{\"INNERTUBE_CONTEXT_GL\":\"CN\"}"#, .regionRestricted("CN")),
+                                 (#"{"contentRegion":"KR","INNERTUBE_CONTEXT_GL":"CN"}"#, .unconfirmed(.conflicting)),
+                                 ("Verify you are human", .unconfirmed(.verification)), ("", .unconfirmed(.missingRegion))] {
+            let result = await GeminiRegionProbe.checkGoogleLocation(proxy: proxy) { usedProxy, target in
+                #expect(usedProxy == proxy)
+                #expect([GeminiRegionProbe.googleLocationURL, "https://www.youtube.com/"].contains(target))
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "text/html",
+                                  html: target == GeminiRegionProbe.googleLocationURL ? "Premium is not available in your country" : body)
+            }
+            #expect(result == expected)
+        }
+    }
+
+    @Test func jointCheckRequiresConfirmedGeoBeforeCopyRetryOrSelection() throws {
+        let confirmed = BatchUnlockStatus.completed(result: .regionSupported("JPN"), googleLocation: .regionSupported("JP"), elapsedMs: 200)
+        var items = [BatchUnlockNodeItem(nodeName: "JP", orderIndex: 0, status: confirmed),
+                     BatchUnlockNodeItem(nodeName: "Duplicate", orderIndex: 1, status: confirmed),
+                     BatchUnlockNodeItem(nodeName: "CN", orderIndex: 2, status: .completed(result: .regionSupported("USA"), googleLocation: .regionRestricted("CN"), elapsedMs: 10))]
+        for issue in [SiteCheckResult.indeterminate, .unconfirmed(.missingRegion), .timeout, .unreachable, .regionRestricted(nil)] {
+            let status = BatchUnlockStatus.completed(result: .regionSupported("USA"), googleLocation: issue, elapsedMs: 1)
+            #expect(!status.isUnlocked && status.isFailureOrIndeterminate && status.sortTier > confirmed.sortTier)
+            items.append(.init(nodeName: "Unknown-\(items.count)", orderIndex: items.count, status: status))
+        }
+        #expect(BatchUnlockCandidateBuilder.unlockedNodeNames(from: items) == ["JP", "Duplicate"])
+        #expect(BatchUnlockCandidateBuilder.retryNodes(from: items, candidates: ["JP", "CN", "Unknown-3", "New"]) == ["Unknown-3"])
+        let groups = [ProxyGroup(name: "AI", type: "Selector", now: "DIRECT", all: items.map(\.nodeName)),
+                      ProxyGroup(name: "Auto", type: "URLTest", all: ["JP"]), ProxyGroup(name: "Other", type: "select", all: ["CN"])]
+        let data = Data(#"{"first":{"proxies":[{"name":"JP"},{"name":"Duplicate"}]},"second":{"proxies":[{"name":"Duplicate"}]}}"#.utf8)
+        let providers = try JSONDecoder().decode([String: ProviderDetail].self, from: data)
+        let choices = BatchUnlockDestination.choices(groups: groups, source: .provider("first"), providers: providers, items: items)
+        #expect(choices.map(\.id) == ["AI"])
+        #expect(choices.first?.eligible == ["JP"])
+        #expect(BatchUnlockDestination.choices(groups: groups, source: .group("Missing"), providers: providers, items: items).isEmpty)
+        #expect(BatchUnlockDestination.choices(groups: groups, source: .group("Auto"), providers: providers, items: items).first?.eligible == ["JP"])
     }
 
     @Test func buildProbeConfigStripsMainPortsAndTunAndInjectsWorkerListeners() throws {
@@ -375,7 +414,8 @@ struct BatchAIUnlockTests {
         #expect(session.target == .claude)
     }
 
-    @Test func onlyRestrictedServiceResultsOfferBatchUnlock() {
+    @Test func restrictedAndUnconfirmedRegionChecksOfferBatchUnlock() {
+        #expect(ReachabilitySite.gemini.batchTarget(for: .unconfirmed(.missingRegion)) == .geminiAndGoogle)
         #expect(ReachabilitySite.gemini.batchTarget(for: .regionRestricted(nil)) == .geminiAndGoogle)
         #expect(ReachabilitySite.chatGPTRegion.batchTarget(for: .regionRestricted("HK")) == .chatGPT)
         #expect(ReachabilitySite.claudeRegion.batchTarget(for: .regionRestricted("HK")) == .claude)

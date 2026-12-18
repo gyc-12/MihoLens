@@ -11,6 +11,22 @@ struct SubscriptionOptions: Equatable {
     var userAgents = Self.defaultAgents
     var prefix = ""
 
+    static func updateHours(seconds: Int) -> String {
+        (Double(seconds) / 3600).formatted(.number.locale(Locale(identifier: "en_US_POSIX"))
+            .grouping(.never).precision(.fractionLength(0...6)))
+    }
+
+    static func updateSeconds(hours: String) throws -> Int? {
+        guard let raw = hours.trimmedNonEmpty else { return nil }
+        guard raw.wholeMatch(of: #/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)/#) != nil,
+              let value = Double(raw) else { throw NativeProxyProviderError.invalidInterval }
+        let seconds = (value * 3600).rounded()
+        guard seconds <= Double(Int32.max), seconds > 0 || !raw.contains(where: { $0 != "0" && $0 != "." }) else {
+            throw NativeProxyProviderError.invalidInterval
+        }
+        return Int(seconds)
+    }
+
     static func fallbackRetryGroup(in document: NativeProxyProviderDocument) -> String? {
         let matches = document.groups.map(\.name).filter { $0.caseInsensitiveCompare("proxy") == .orderedSame }
         if let route = matches.first(where: { $0 == "proxy" }) ?? (matches.count == 1 ? matches.first : nil) {
