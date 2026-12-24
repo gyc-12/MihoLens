@@ -12,18 +12,22 @@ final class PanelScrollOffset {
 /// cannot restore a pixel offset when switching back to a tab or clearing a filter.
 struct PanelScrollCheckpoint: NSViewRepresentable {
     let position: PanelScrollOffset
+    var onReady: (() -> Void)?
 
     func makeNSView(context: Context) -> Marker { Marker() }
 
     func updateNSView(_ view: Marker, context: Context) {
+        view.onReady = onReady
         view.position = position
     }
 
     static func dismantleNSView(_ view: Marker, coordinator: ()) {
+        view.onReady = nil
         view.position = nil
     }
 
     final class Marker: NSView {
+        var onReady: (() -> Void)?
         private weak var scroll: NSScrollView?
         var position: PanelScrollOffset? {
             didSet {
@@ -79,6 +83,7 @@ struct PanelScrollCheckpoint: NSViewRepresentable {
             NotificationCenter.default.addObserver(self, selector: #selector(recordPosition),
                                                    name: NSView.boundsDidChangeNotification, object: clip)
             recordPosition()
+            onReady?()
         }
 
         @objc private func recordPosition() {

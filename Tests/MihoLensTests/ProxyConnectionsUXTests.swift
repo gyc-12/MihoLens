@@ -2349,6 +2349,21 @@ extension ProxyConnectionsUXTests {
             return try #require(find(NSScrollView.self) { ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 35 })
         }
 
+        func waitForSelection() async throws -> NSScrollView {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var last: NSScrollView?
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                last = find(NSScrollView.self) { ($0.documentView?.frame.height ?? 0) > 2000 }
+                if let last, last.documentVisibleRect.minY > 2000 { return last }
+                try await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline
+            let visible = last?.documentVisibleRect ?? .zero
+            let height = last?.documentView?.frame.height ?? 0
+            try #require(visible.minY > 2000, "Initial selection missing, visible \(visible), height \(height)")
+            return try #require(last)
+        }
+
         func scroll(_ view: NSScrollView, to y: CGFloat) {
             view.contentView.scroll(to: NSPoint(x: 0, y: y))
             view.reflectScrolledClipView(view.contentView)
@@ -2453,7 +2468,7 @@ extension ProxyConnectionsUXTests {
         }
         let panel = OffscreenPanel(content, size: CGSize(width: 308, height: 320))
         defer { panel.close() }
-        let initial = try await panel.settle()
+        let initial = try await panel.waitForSelection()
         try #require(initial.documentVisibleRect.minY > 2000)
         panel.scroll(initial, to: 2150)
         let before = try await panel.settle()
