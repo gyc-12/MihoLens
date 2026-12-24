@@ -19,7 +19,7 @@ struct ConfigReviewTests {
         let diff = try ConfigReview(from: old, to: new)
         #expect(diff.reordered && diff.rulesAdded == 1 && diff.rulesRemoved == 2)
         #expect(diff.nodes.added == ["B"] && diff.nodes.removed == ["A"])
-        #expect(diff.changedSettings == ["Work · hidden, exclude-filter"])
+        #expect(diff.changedSettings == ["Work · hidden → false, − exclude-filter"])
         #expect(diff.providers.modified == ["Feed"])
         #expect(!String(describing: diff).contains("secret"))
         #expect(ConfigReview.label("https://secret.test/") == "•••")

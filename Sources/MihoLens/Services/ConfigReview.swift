@@ -46,7 +46,14 @@ struct ConfigReview: Sendable {
         ruleProviders = Changes(named(old["rule-providers"]), named(new["rule-providers"]))
         let keys = ["hidden", "filter", "exclude-filter", "exclude-type", "use", "proxies"]
         changedSettings = groups.modified.compactMap { name in
-            let fields = keys.filter { previous[name]?[$0] != next[name]?[$0] }
+            let oldGroup = previous[name], newGroup = next[name]
+            let fields = keys.filter { oldGroup?[$0] != newGroup?[$0] }.map { key -> String in
+                if key == "hidden" {
+                    let hidden = newGroup?[key]?.string?.lowercased() == "true"
+                    return "hidden → " + (hidden ? "true" : "false")
+                }
+                return (newGroup?[key] == nil ? "− " : oldGroup?[key] == nil ? "+ " : "Δ ") + key
+            }
             return fields.isEmpty ? nil : Self.label(name) + " · " + fields.joined(separator: ", ")
         }
         let a = old["rules"]?.sequence?.compactMap(\.string) ?? []

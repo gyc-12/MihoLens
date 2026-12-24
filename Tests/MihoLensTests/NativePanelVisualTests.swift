@@ -191,7 +191,8 @@ struct NativePanelVisualTests {
             for (index, domain) in sites.enumerated() {
                 let key = TrafficUsageEntry.Key(targetID: "local", bucketTimestamp: timestamp,
                     appName: index < 3 ? "Safari" : (index == 3 ? "curl" : ""), domain: domain,
-                    outbound: index.isMultiple(of: 2) ? .proxy : .direct)
+                    outbound: index.isMultiple(of: 2) ? .proxy : .direct,
+                    policy: index.isMultiple(of: 2) ? "Work" : "DIRECT")
                 let path = index < 3 ? "/Applications/Safari.app" : (index == 3 ? "/usr/bin/curl" : "")
                 let upload = Int64(329_500 * ((offset + index) % 11 + 2))
                 let download = Int64(2_865_000 * ((offset * 7 + index) % 13 + 1))
@@ -205,6 +206,8 @@ struct NativePanelVisualTests {
             model.uiLanguage = language
             for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
                 let suffix = "\(language.rawValue)-\(appearance).png"
+                try await self.renderTrafficSheet(TrafficStatisticsView(dimension: .policies, expandedName: "Work"), model: model,
+                                size: size, scheme: scheme, scrollOffset: 230, path: directory.appendingPathComponent("policies-\(suffix)"))
                 try await self.renderTrafficSheet(TrafficStatisticsView(expandedName: "Safari"), model: model, size: size,
                                 scheme: scheme, path: directory.appendingPathComponent("day-apps-\(suffix)"))
                 try await self.renderTrafficSheet(TrafficStatisticsView(range: .month, dimension: .domains, expandedName: sites[3]), model: model,

@@ -154,7 +154,7 @@ struct RoutingDiagnosticsTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
-    func renderDiagnosticsForVisualReview() throws {
+    func renderDiagnosticsForVisualReview() async throws {
         let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
@@ -165,7 +165,7 @@ struct RoutingDiagnosticsTests {
         model.ruleItems = try self.runtimeRules()
         let connection = try self.connection()
         model.connectionsStore.applySnapshot([connection])
-        model.proxyGroups = [ProxyGroup(name: "OpenAI", type: "Selector", now: "DIRECT", all: ["DIRECT", "Hong Kong", "US Premium"], testUrl: "https://www.gstatic.com/generate_204", interval: 120, lazy: true)]
+        model.proxyGroups = [ProxyGroup(name: "OpenAI", type: "URLTest", now: "DIRECT", fixed: "Hong Kong", all: ["DIRECT", "Hong Kong", "US Premium"], testUrl: "https://www.gstatic.com/generate_204", interval: 120, lazy: true)]
         model.applyMeasuredNodeDelays(["DIRECT": 24, "Hong Kong": 89, "US Premium": 152], testURL: "https://www.gstatic.com/generate_204", measuredAt: Date().addingTimeInterval(-180))
         let root = ProxyGroupsViewModel()
         root.updateFilteredProxyGroups(from: model.proxyGroups, hideHiddenGroups: false, currentMode: .rule)
@@ -175,6 +175,19 @@ struct RoutingDiagnosticsTests {
             for (name, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
                 let sheetSize = CGSize(width: MenuBarLayoutTokens.Sheet.wideWidth, height: MenuBarLayoutTokens.Sheet.height)
                 try self.render(ConnectionDetailView(snapshot: connection).environmentObject(model).environmentObject(model.connectionsStore).environmentObject(model.proxyStore).environment(\.colorScheme, scheme).defaultAppStorage(model.defaults), size: sheetSize, scheme: scheme, path: directory.appendingPathComponent("connection-\(language.rawValue)-\(name).png"))
+                let checklist = RouteChecklist()
+                checklist.input = "example.test => Work\nmedia.test => DIRECT"
+                await checklist.run(valid: { true }) { target in
+                    guard let query = DomainRouteQuery.parse(target) else { return .invalidDomain }
+                    return .matched(.init(query: query, mode: .rule, ruleType: "Match", rulePayload: nil,
+                                          policy: "Work", chain: ["Work", "Hong Kong"],
+                                          finalNode: "Hong Kong", finalNodeType: nil, dialError: nil))
+                }
+                try self.render(RouteChecklistView(checklist: checklist, session: model.controllerSessionID,
+                                                    available: true, back: {})
+                    .environmentObject(model).environment(\.colorScheme, scheme).defaultAppStorage(model.defaults),
+                    size: CGSize(width: 460, height: sheetSize.height), scheme: scheme,
+                    path: directory.appendingPathComponent("batch-route-\(language.rawValue)-\(name).png"))
                 try self.render(ProxyGroupDetailView(name: "OpenAI").environmentObject(model).environmentObject(model.proxyStore).environment(\.colorScheme, scheme).defaultAppStorage(model.defaults), size: sheetSize, scheme: scheme, path: directory.appendingPathComponent("group-\(language.rawValue)-\(name).png"))
                 try self.render(ScrollView { RulesTabView().environmentObject(model).environmentObject(model.proxyStore) }.environment(\.colorScheme, scheme).defaultAppStorage(model.defaults), size: CGSize(width: MenuBarLayoutTokens.contentWidth, height: 460), scheme: scheme, path: directory.appendingPathComponent("hits-\(language.rawValue)-\(name).png"))
                 try self.render(ScrollView { ProxyTabView(rootViewModel: root).environmentObject(model).environmentObject(model.proxyStore).environmentObject(model.trafficStore).environmentObject(model.connectionsStore) }.environment(\.colorScheme, scheme).defaultAppStorage(model.defaults), size: CGSize(width: MenuBarLayoutTokens.contentWidth, height: 680), scheme: scheme, path: directory.appendingPathComponent("proxy-panel-\(language.rawValue)-\(name).png"))

@@ -5,13 +5,12 @@ import Foundation
 @MainActor
 final class RouteChecklist: ObservableObject {
     struct Entry: Equatable {
-        let raw: String
         let query: DomainRouteQuery?
         let expected: String?
 
         init(_ line: String) {
             let fields = line.components(separatedBy: "=>")
-            raw = fields[0].trimmed
+            let raw = fields[0].trimmed
             query = fields.count <= 2 ? DomainRouteQuery.parse(raw) : nil
             expected = fields.count == 2 ? fields[1].trimmedNonEmpty : nil
         }
@@ -30,7 +29,12 @@ final class RouteChecklist: ObservableObject {
     }
 
     @Published var input = "" {
-        didSet { if oldValue != input { rows = [] } }
+        didSet {
+            guard oldValue != input else { return }
+            if running { cancel() }
+            entries = input.split(whereSeparator: \.isNewline).compactMap { String($0).trimmedNonEmpty.map(Entry.init) }
+            rows = []
+        }
     }
     @Published private(set) var rows: [Row] = []
     @Published private(set) var running = false
@@ -38,9 +42,7 @@ final class RouteChecklist: ObservableObject {
     private var operation: Task<Void, Never>?
     private var generation = UUID()
 
-    var entries: [Entry] {
-        input.split(whereSeparator: \.isNewline).compactMap { String($0).trimmedNonEmpty.map(Entry.init) }
-    }
+    private(set) var entries: [Entry] = []
 
     func cancel() {
         generation = UUID()
@@ -57,8 +59,9 @@ final class RouteChecklist: ObservableObject {
     }
 
     func start(model: AppViewModel, session: UUID) {
-        guard model.isCurrentControllerSession(session), !running else { return }
+        guard model.isCurrentControllerSession(session), operation == nil, !running, !entries.isEmpty else { return }
         operation = Task {
+            guard !Task.isCancelled else { return }
             await run(valid: { model.isCurrentControllerSession(session) },
                       probe: { await model.testDomainRoute($0) })
         }
@@ -66,7 +69,7 @@ final class RouteChecklist: ObservableObject {
 
     func run(valid: () -> Bool, probe: (String) async -> DomainRouteProbeOutcome) async {
         let inputs = entries
-        guard !running, !inputs.isEmpty, valid() else { return }
+        guard !running, !inputs.isEmpty, valid() else { operation = nil; return }
         running = true
         rows = []
         let id = UUID()

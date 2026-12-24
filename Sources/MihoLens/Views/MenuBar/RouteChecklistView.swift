@@ -21,13 +21,15 @@ struct RouteChecklistView: TranslatingView {
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
                 SheetNote(text: tr("ui.routes.note"))
                 if !available { SheetNote(text: tr("ui.domain_route.error.core_stopped"), tint: nativeWarning) }
-                ForEach(checklist.rows) { row in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: row.entry.query?.target ?? tr("ui.domain_route.error.invalid")).bold()
-                        result(row)
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(checklist.rows) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: row.entry.query?.target ?? tr("ui.domain_route.error.invalid")).bold()
+                            result(row)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .appSectionCard(padding: 10)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .appSectionCard(padding: 10)
                 }
             }
         } footer: {

@@ -192,7 +192,7 @@ extension AppViewModel {
                 generation == proxyProviderPresentationGeneration && !Task.isCancelled
         }
         let title = target.map { tr("log.action_name.switch_proxy", group, $0) } ?? tr("ui.selection.restore")
-        return await runNoResponseAction(title) {
+        let confirmed = await runNoResponseAction(title) {
             let client = try self.clientOrThrow()
             // Only connections that predate the change can be eligible for cleanup.
             var ids: [String] = []
@@ -220,6 +220,11 @@ extension AppViewModel {
                 _ = await self.closeConnections(ids, client: client, session: session)
             }
         }
+        if !confirmed, current() {
+            statusItemBanner = StatusItemBanner(symbolName: "exclamationmark.triangle", title: title,
+                                                primaryDetail: tr("ui.selection.unconfirmed"), secondaryDetail: nil)
+        }
+        return confirmed
     }
 
     private struct SelectionUnconfirmed: LocalizedError {

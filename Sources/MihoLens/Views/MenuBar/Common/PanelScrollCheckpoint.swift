@@ -54,6 +54,7 @@ struct PanelScrollCheckpoint: NSViewRepresentable {
         private func attach() {
             guard window != nil, scroll == nil, let position, let parent = enclosingScrollView else { return }
             scroll = parent
+            if onReady != nil { parent.layoutSubtreeIfNeeded() }
             // Connections/rules build their rows after onAppear. The temporary empty
             // state must not overwrite the saved offset before those rows arrive.
             if position.y > 0, let document = parent.documentView, document.frame.height <= parent.contentSize.height {
@@ -83,7 +84,9 @@ struct PanelScrollCheckpoint: NSViewRepresentable {
             NotificationCenter.default.addObserver(self, selector: #selector(recordPosition),
                                                    name: NSView.boundsDidChangeNotification, object: clip)
             recordPosition()
-            onReady?()
+            let ready = onReady
+            onReady = nil
+            ready?()
         }
 
         @objc private func recordPosition() {

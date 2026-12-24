@@ -1199,7 +1199,7 @@
 "ui.routes.skip" = "Line skipped";
 "ui.routes.unknown" = "Rule unavailable";
 
-"ui.traffic_stats.ranking.policies" = "By policy";
+"ui.traffic_stats.ranking.policies" = "By Policy";
 "ui.traffic_stats.search.policies" = "Search policies";
 "ui.traffic_stats.unknown_policy" = "Unknown policy";
 "ui.traffic_stats.policy_note" = "Each connection counts once under its outermost policy. Older records and missing chains appear as unknown.";

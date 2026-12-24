@@ -14,7 +14,8 @@ extension AppViewModel {
             }
         }
         section("proxy-groups", diff.groups)
-        lines += diff.changedSettings
+        lines += diff.changedSettings.prefix(40)
+        if diff.changedSettings.count > 40 { lines.append("…") }
         section("proxies", diff.nodes)
         section("proxy-providers", diff.providers)
         section("rule-providers", diff.ruleProviders)

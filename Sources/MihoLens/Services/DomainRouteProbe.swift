@@ -446,6 +446,7 @@ enum DomainRouteProbe {
             return .controllerError
         }
 
+        guard !Task.isCancelled else { return .controllerError }
         guard let proxyURL = GeminiRegionProbe.proxyURL(host: proxyHost, config: config),
               let resolvedHost = proxyURL.host?.trimmedNonEmpty,
               let resolvedPort = proxyURL.port
@@ -472,6 +473,7 @@ enum DomainRouteProbe {
         // Give mihomo a brief moment after HTTP 101 upgrade to register the log subscriber.
         try? await Task.sleep(nanoseconds: 30_000_000)
 
+        guard !Task.isCancelled else { return .controllerError }
         let connectOutcome: Result<(ProbeSocketHandle, UInt16), ProxyConnectFailure> =
             await Task.detached(priority: .userInitiated) {
                 Self.openProxyConnect(
