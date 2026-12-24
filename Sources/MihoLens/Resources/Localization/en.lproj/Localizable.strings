@@ -1188,3 +1188,13 @@
 "ui.review.empty" = "No local backups for this profile.";
 "ui.review.history_note" = "Choose a version to preview. Only the main profile is restored. External files and subscriptions stay unchanged. Future updates may overwrite it.";
 "ui.review.preview" = "Preview changes";
+
+"ui.routes.batch" = "Batch route test";
+"ui.routes.format" = "One host per line. Optionally specify a policy, e.g. example.com => DIRECT";
+"ui.routes.note" = "Starting sends real connections in sequence. Other apps’ process rules are not simulated. Without a specified policy, compare with the last complete run. The list lasts for this controller session.";
+"ui.routes.clear" = "Clear list";
+"ui.routes.same" = "Policy matches · %@";
+"ui.routes.changed" = "Policy differs · Expected %@";
+"ui.routes.dial" = "Policy matched, but connection failed";
+"ui.routes.skip" = "Line skipped";
+"ui.routes.unknown" = "Rule unavailable";

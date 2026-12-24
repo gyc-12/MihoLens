@@ -1188,3 +1188,13 @@
 "ui.review.empty" = "此配置暂无本地备份。";
 "ui.review.history_note" = "选择版本查看差异。仅恢复主配置，外部文件和订阅关系不变，后续订阅更新仍可能覆盖。";
 "ui.review.preview" = "查看差异";
+
+"ui.routes.batch" = "批量分流测试";
+"ui.routes.format" = "每行一个域名，可指定期望策略，例如 example.com => DIRECT";
+"ui.routes.note" = "点击开始后会依次发起真实连接，无法模拟其他应用的进程规则。未指定策略时与上次完整测试比较。清单仅保留在当前控制器会话。";
+"ui.routes.clear" = "清空清单";
+"ui.routes.same" = "策略符合预期 · %@";
+"ui.routes.changed" = "策略不一致 · 预期 %@";
+"ui.routes.dial" = "策略已匹配，但连接失败";
+"ui.routes.skip" = "已跳过该行";
+"ui.routes.unknown" = "未获得具体规则";
