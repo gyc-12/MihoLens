@@ -18,22 +18,47 @@ final class TrafficStatisticsStore: @unchecked Sendable {
             do {
                 try self.check(sqlite3_open_v2(databaseURL.path, &self.database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil))
                 try self.execute("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size = -512;")
-                try self.execute("""
-                CREATE TABLE IF NOT EXISTS traffic_usage_buckets (
-                    target_id TEXT NOT NULL, granularity INTEGER NOT NULL, bucket_ts INTEGER NOT NULL,
-                    app_name TEXT NOT NULL, app_path TEXT NOT NULL, domain TEXT NOT NULL, outbound INTEGER NOT NULL,
-                    upload INTEGER NOT NULL, download INTEGER NOT NULL, conn_hits INTEGER NOT NULL,
-                    PRIMARY KEY (target_id, granularity, bucket_ts, app_name, domain, outbound)
-                ) WITHOUT ROWID;
-                CREATE INDEX IF NOT EXISTS idx_traffic_target_gran_ts
-                    ON traffic_usage_buckets(target_id, granularity, bucket_ts);
-                """)
+                try self.prepareSchema()
                 try self.maintain(now: now)
             } catch {
                 sqlite3_close(self.database)
                 self.database = nil
                 throw error
             }
+        }
+    }
+
+    private func prepareSchema() throws {
+        try transaction {
+            let legacy = try withStatement("""
+            SELECT 1 FROM pragma_table_info('traffic_usage_buckets')
+            WHERE name = 'target_id' AND NOT EXISTS
+              (SELECT 1 FROM pragma_table_info('traffic_usage_buckets') WHERE name = 'policy')
+            """) { try nextRow($0) }
+            if legacy {
+                try execute("ALTER TABLE traffic_usage_buckets RENAME TO traffic_before_policy")
+            }
+            try execute("""
+            CREATE TABLE IF NOT EXISTS traffic_usage_buckets (
+                target_id TEXT NOT NULL, granularity INTEGER NOT NULL, bucket_ts INTEGER NOT NULL,
+                app_name TEXT NOT NULL, app_path TEXT NOT NULL, domain TEXT NOT NULL, outbound INTEGER NOT NULL,
+                upload INTEGER NOT NULL, download INTEGER NOT NULL, conn_hits INTEGER NOT NULL, policy TEXT NOT NULL,
+                PRIMARY KEY (target_id, granularity, bucket_ts, app_name, domain, outbound, policy)
+            ) WITHOUT ROWID;
+            """)
+            if legacy {
+                // The old schema did not record chains. Never infer historical routing from today's selection.
+                try execute("""
+                INSERT INTO traffic_usage_buckets
+                SELECT target_id, granularity, bucket_ts, app_name, app_path, domain, outbound,
+                       upload, download, conn_hits, '' FROM traffic_before_policy;
+                DROP TABLE traffic_before_policy;
+                """)
+            }
+            try execute("""
+            CREATE INDEX IF NOT EXISTS idx_traffic_target_gran_ts
+                ON traffic_usage_buckets(target_id, granularity, bucket_ts);
+            """)
         }
     }
 
@@ -48,14 +73,15 @@ final class TrafficStatisticsStore: @unchecked Sendable {
             guard !entries.isEmpty else { return }
             try self.transaction {
                 try self.withStatement("""
-                INSERT INTO traffic_usage_buckets VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO traffic_usage_buckets VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 \(Self.mergeClause)
                 """) { statement in
                     for entry in entries {
                         let key = entry.key
                         try self.bind([.text(key.targetID), .integer(key.bucketTimestamp), .text(key.appName),
                                        .text(entry.appPath), .text(key.domain), .integer(Int64(key.outbound.rawValue)),
-                                       .integer(entry.upload), .integer(entry.download), .integer(entry.connHits)], to: statement)
+                                       .integer(entry.upload), .integer(entry.download), .integer(entry.connHits),
+                                       .text(key.policy)], to: statement)
                         try self.done(statement)
                         try self.check(sqlite3_reset(statement))
                     }
@@ -98,7 +124,8 @@ final class TrafficStatisticsStore: @unchecked Sendable {
                 return TrafficStatisticsReport(range: range, filter: filter,
                     totalUpload: series.reduce(0) { $0 + $1.upload }, totalDownload: series.reduce(0) { $0 + $1.download },
                     proxyTotal: series.reduce(0) { $0 + $1.proxyBytes }, directTotal: series.reduce(0) { $0 + $1.directBytes },
-                    series: series, topApps: apps, topDomains: domains)
+                    series: series, topApps: apps, topDomains: domains,
+                    topPolicies: try self.ranking(.policies, window: window, limit: 50).map(\.entry))
             }
         }
     }
@@ -113,6 +140,16 @@ final class TrafficStatisticsStore: @unchecked Sendable {
         try self.drilldown(.apps, targetID: targetID, name: domain, range: range, filter: filter, now: now, limit: limit)
     }
 
+    func queryPolicy(targetID: String, policy: String, apps: Bool, range: TrafficStatisticsRange,
+                     filter: TrafficOutboundFilter, now: Date) throws -> [TrafficDrilldownEntry] {
+        try queue.sync {
+            try maintainIfDue(now: now)
+            let window = window(targetID: targetID, range: range, filter: filter, now: now)
+            return try ranking(apps ? .apps : .domains, window: window, name: policy,
+                               filterByPolicy: true, limit: 5).map(\.entry)
+        }
+    }
+
     func clear(targetID: String) throws {
         try self.queue.sync {
             try self.execute("DELETE FROM traffic_usage_buckets WHERE target_id = ?", [.text(targetID)])
@@ -120,7 +157,7 @@ final class TrafficStatisticsStore: @unchecked Sendable {
     }
 
     private static let mergeClause = """
-    ON CONFLICT(target_id, granularity, bucket_ts, app_name, domain, outbound) DO UPDATE SET
+    ON CONFLICT(target_id, granularity, bucket_ts, app_name, domain, outbound, policy) DO UPDATE SET
         app_path = COALESCE(NULLIF(excluded.app_path, ''), traffic_usage_buckets.app_path),
         upload = upload + excluded.upload,
         download = download + excluded.download,
@@ -143,10 +180,10 @@ final class TrafficStatisticsStore: @unchecked Sendable {
             try self.execute("DELETE FROM traffic_usage_buckets WHERE bucket_ts < ?", [.integer(expiry)])
             try self.withStatement("""
             INSERT INTO traffic_usage_buckets
-            SELECT target_id, 1, ?, app_name, MAX(app_path), domain, outbound, SUM(upload), SUM(download), SUM(conn_hits)
+            SELECT target_id, 1, ?, app_name, MAX(app_path), domain, outbound, SUM(upload), SUM(download), SUM(conn_hits), policy
             FROM traffic_usage_buckets
             WHERE granularity = 0 AND bucket_ts >= ? AND bucket_ts < ?
-            GROUP BY target_id, app_name, domain, outbound
+            GROUP BY target_id, app_name, domain, outbound, policy
             \(Self.mergeClause)
             """) { rollup in
                 let oldest = try self.withStatement("SELECT MIN(bucket_ts) FROM traffic_usage_buckets WHERE granularity = 0 AND bucket_ts < ?") { statement in
@@ -225,12 +262,13 @@ final class TrafficStatisticsStore: @unchecked Sendable {
     }
 
     private func ranking(_ dimension: TrafficRankingDimension, window: Window, name: String? = nil,
-                         limit: Int) throws -> [(entry: TrafficDrilldownEntry, hits: Int64)] {
+                         filterByPolicy: Bool = false, limit: Int) throws -> [(entry: TrafficDrilldownEntry, hits: Int64)] {
         guard limit > 0 else { return [] }
         let isApp = dimension == .apps
-        let column = isApp ? "app_name" : "domain"
+        let column = isApp ? "app_name" : dimension == .policies ? "policy" : "domain"
         let path = isApp ? "MAX(app_path)" : "''"
-        let constraint = name == nil ? "" : (isApp ? " AND domain = ?" : " AND app_name = ?")
+        let filterColumn = filterByPolicy ? "policy" : isApp ? "domain" : "app_name"
+        let constraint = name == nil ? "" : " AND \(filterColumn) = ?"
         var bindings = window.bindings
         if let name { bindings.append(.text(name)) }
         bindings.append(.integer(Int64(limit)))

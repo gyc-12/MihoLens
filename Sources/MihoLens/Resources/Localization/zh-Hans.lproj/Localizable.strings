@@ -1198,3 +1198,8 @@
 "ui.routes.dial" = "策略已匹配，但连接失败";
 "ui.routes.skip" = "已跳过该行";
 "ui.routes.unknown" = "未获得具体规则";
+
+"ui.traffic_stats.ranking.policies" = "按策略";
+"ui.traffic_stats.search.policies" = "搜索策略";
+"ui.traffic_stats.unknown_policy" = "未知策略";
+"ui.traffic_stats.policy_note" = "每条连接只计入最外层策略。历史数据和缺少策略链的连接归入未知。";
