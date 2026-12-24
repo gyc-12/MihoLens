@@ -737,8 +737,20 @@ struct FoldableNodesList<Row: View>: View {
     @State private var filter = ProxyNodeFilter()
     @State private var frozenOrder: [String]?
     @State private var expanded = false
-    @State private var didPositionSelection = false
     @State private var unfilteredPosition = PanelScrollOffset()
+
+    static func initialSelectionCenterFraction(
+        selectedNode: String?,
+        visible: [String],
+        hasFoldedSection: Bool) -> CGFloat?
+    {
+        guard let selectedNode,
+              !visible.isEmpty,
+              let index = visible.firstIndex(of: selectedNode)
+        else { return nil }
+        let totalSlots = visible.count + (hasFoldedSection ? 1 : 0)
+        return (CGFloat(index) + 0.5) / CGFloat(totalSlots)
+    }
 
     var body: some View {
         let result = self.filter.evaluate(self.frozenOrder ?? self.nodes, folded: self.folded, timedOut: self.timedOut,
@@ -774,13 +786,20 @@ struct FoldableNodesList<Row: View>: View {
                             .background { PanelScrollIndicatorGuard() }
                             .background {
                                 if self.filter == ProxyNodeFilter() {
-                                    PanelScrollCheckpoint(position: self.unfilteredPosition) {
-                                        guard !self.didPositionSelection, self.filter == ProxyNodeFilter() else { return }
-                                        self.didPositionSelection = true
-                                        if let selectedNode, result.sections.visible.contains(selectedNode) {
+                                    let initialFraction = Self.initialSelectionCenterFraction(
+                                        selectedNode: self.selectedNode,
+                                        visible: result.sections.visible,
+                                        hasFoldedSection: !result.sections.folded.isEmpty)
+                                    PanelScrollCheckpoint(
+                                        position: self.unfilteredPosition,
+                                        initialCenterFraction: initialFraction,
+                                        onReady: initialFraction == nil ? nil : {
+                                            guard self.filter == ProxyNodeFilter(),
+                                                  let selectedNode,
+                                                  result.sections.visible.contains(selectedNode)
+                                            else { return }
                                             proxy.scrollTo(selectedNode, anchor: .center)
-                                        }
-                                    }
+                                        })
                                 }
                             }
                     }

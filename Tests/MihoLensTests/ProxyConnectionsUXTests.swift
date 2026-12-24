@@ -2529,4 +2529,100 @@ extension ProxyConnectionsUXTests {
         #expect(abs((cleared.documentView?.frame.height ?? 0) - 3360) < 2)
         #expect(abs(cleared.documentVisibleRect.minY - 2150) < 2)
     }
+
+    @Test func initialSelectionScrollGeometryAndDeferredLayoutPositioning() async throws {
+        _ = NSApplication.shared
+        let nodes = (0..<120).map { ($0 < 60 ? "JP-" : "US-") + String($0) }
+        let targetFraction = try #require(
+            FoldableNodesList<Text>.initialSelectionCenterFraction(
+                selectedNode: "US-110",
+                visible: nodes,
+                hasFoldedSection: false))
+        #expect(abs(PanelScrollCheckpoint.initialScrollY(
+            centerFraction: targetFraction,
+            documentHeight: 3360,
+            viewportHeight: 260) - 2964) < 0.5)
+        let firstFraction = try #require(
+            FoldableNodesList<Text>.initialSelectionCenterFraction(
+                selectedNode: "JP-0",
+                visible: nodes,
+                hasFoldedSection: false))
+        #expect(PanelScrollCheckpoint.initialScrollY(
+            centerFraction: firstFraction,
+            documentHeight: 3360,
+            viewportHeight: 260) == 0)
+        let lastFraction = try #require(
+            FoldableNodesList<Text>.initialSelectionCenterFraction(
+                selectedNode: "US-119",
+                visible: nodes,
+                hasFoldedSection: false))
+        #expect(abs(PanelScrollCheckpoint.initialScrollY(
+            centerFraction: lastFraction,
+            documentHeight: 3360,
+            viewportHeight: 260) - 3100) < 0.5)
+        let foldedFraction = try #require(
+            FoldableNodesList<Text>.initialSelectionCenterFraction(
+                selectedNode: "US-110",
+                visible: nodes,
+                hasFoldedSection: true))
+        #expect(foldedFraction < targetFraction)
+        #expect(FoldableNodesList<Text>.initialSelectionCenterFraction(
+            selectedNode: "Missing",
+            visible: nodes,
+            hasFoldedSection: false) == nil)
+        #expect(PanelScrollCheckpoint.initialScrollY(
+            centerFraction: targetFraction,
+            documentHeight: 200,
+            viewportHeight: 260) == 0)
+
+        final class FlippedDocumentView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 308, height: 260),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let outer = try #require(window.contentView)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 308, height: 260))
+        let document = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: 308, height: 0))
+        let offset = PanelScrollOffset()
+        var readyCalls = 0
+        let marker = PanelScrollCheckpoint.Marker()
+        marker.initialCenterFraction = targetFraction
+        marker.onReady = { readyCalls += 1 }
+        marker.position = offset
+        scroll.documentView = document
+        document.addSubview(marker)
+        outer.addSubview(scroll)
+
+        // Document starts empty: marker must wait instead of consuming initial positioning early.
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(readyCalls == 0)
+        #expect(!offset.didPositionInitialSelection)
+
+        document.frame = NSRect(x: 0, y: 0, width: 308, height: 3360)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while readyCalls == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(readyCalls == 1)
+        #expect(offset.didPositionInitialSelection)
+        #expect(abs(scroll.documentVisibleRect.minY - 2964) < 2)
+        #expect(abs(offset.y - 2964) < 2)
+
+        // Returning to top and re-attaching must respect top position and not re-run initial jump.
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        #expect(abs(offset.y) < 2)
+        marker.removeFromSuperview()
+        let second = PanelScrollCheckpoint.Marker()
+        second.initialCenterFraction = targetFraction
+        second.onReady = { readyCalls += 1 }
+        second.position = offset
+        document.addSubview(second)
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(readyCalls == 1)
+        #expect(abs(scroll.documentVisibleRect.minY) < 2)
+    }
 }
