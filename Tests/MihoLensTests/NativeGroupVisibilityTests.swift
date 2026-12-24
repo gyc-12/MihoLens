@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import MihoLens
@@ -106,6 +108,126 @@ struct NativeGroupVisibilityViewModelTests {
         #expect(isVisible(hideHidden: false))
         #expect(model.nativeProxyProviderDocument?.groups.first?.hidden == true)
         #expect(!model.pendingConfigChangeRestart)
+    }
+
+    @Test func eyeToggleAndRightClickVisibilityStayInSyncInMountedMenuBarRootView() async throws {
+        struct PopoverRootWrapper: View {
+            @ObservedObject var appViewModel: AppViewModel
+            @ObservedObject var popoverLayoutModel: PopoverLayoutModel
+            let panel: ProxyGroupsViewModel
+
+            var body: some View {
+                MenuBarRootView(rootViewModel: self.panel)
+                    .environmentObject(self.appViewModel)
+                    .environmentObject(self.appViewModel.proxyStore)
+                    .environmentObject(self.appViewModel.trafficStore)
+                    .environmentObject(self.appViewModel.logsStore)
+                    .environmentObject(self.appViewModel.connectionsStore)
+                    .environmentObject(self.appViewModel.remoteMachineStore)
+                    .environmentObject(self.popoverLayoutModel)
+                    .environment(\.proxyGroupIconCache, self.appViewModel.proxyGroupIconCache)
+            }
+        }
+
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let config = Data("""
+            proxy-groups:
+              - {name: Hidden1, type: select, proxies: [DIRECT], hidden: true}
+              - {name: Apple, type: select, proxies: [DIRECT]}
+              - {name: Other, type: select, proxies: [DIRECT]}
+            rules: ['MATCH,DIRECT']
+            """.utf8)
+        try config.write(to: environment.config)
+        let model = environment.model
+        model.controller = "127.0.0.1:1"
+        model.refreshNativeProxyProviderDocument()
+        model.rememberAppliedProviderConfig(url: environment.config, data: config)
+        let hiddenGroup = ProxyGroup(name: "Hidden1", type: "Selector", now: "DIRECT", all: ["DIRECT"], hidden: true)
+        let apple = ProxyGroup(name: "Apple", type: "Selector", now: "DIRECT", all: ["DIRECT"], hidden: false)
+        let other = ProxyGroup(name: "Other", type: "Selector", now: "DIRECT", all: ["DIRECT"], hidden: false)
+        let runtime = ProxyGroupsResponse(proxies: [hiddenGroup.name: hiddenGroup, apple.name: apple, other.name: other])
+        model.applyProxyGroupsResponse(runtime, proxyProviders: [:])
+
+        let key = "miholens.proxy.group.hide_hidden"
+        let previousValue = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previousValue { UserDefaults.standard.set(previousValue, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(true, forKey: key)
+
+        let panel = ProxyGroupsViewModel()
+        let layout = PopoverLayoutModel(maxPanelHeight: 640, preferredPanelHeight: 640)
+        let rootView = PopoverRootWrapper(appViewModel: model, popoverLayoutModel: layout, panel: panel)
+
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: MenuBarLayoutTokens.panelWidth, height: 640)
+        let controller = NSHostingController(rootView: rootView)
+        controller.sizingOptions = [.standardBounds]
+        let window = NSPanel(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.setFrame(frame, display: true)
+        window.orderBack(nil)
+        defer { window.contentViewController = nil; window.close() }
+
+        func waitForSections(_ expected: [String]) async throws {
+            for _ in 0..<40 {
+                controller.view.layoutSubtreeIfNeeded()
+                if panel.sections.groups.map(\.name) == expected { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            #expect(panel.sections.groups.map(\.name) == expected)
+        }
+
+        // Initial state: hide_hidden == true -> hidden groups stay hidden.
+        try await waitForSections(["Apple", "Other"])
+
+        // Click 1 on eye toggle (true -> false): hidden groups MUST appear immediately on the first toggle.
+        UserDefaults.standard.set(false, forKey: key)
+        try await waitForSections(["Apple", "Hidden1", "Other"])
+
+        // Click 2 on eye toggle (false -> true): hidden groups MUST hide immediately on the first toggle.
+        UserDefaults.standard.set(true, forKey: key)
+        try await waitForSections(["Apple", "Other"])
+
+        // Right-click hide "Apple" while eye is closed: only "Apple" disappears; "Hidden1" does NOT reappear.
+        try await self.chooseVisibilityMenuItem(for: "Apple", hidden: true, model: model)
+        try await waitForSections(["Other"])
+        #expect(UserDefaults.standard.bool(forKey: key))
+
+        // Polling with stale core flags must not reveal either hidden group.
+        model.applyProxyGroupsResponse(runtime, proxyProviders: [:])
+        try await Task.sleep(for: .milliseconds(80))
+        try await waitForSections(["Other"])
+
+        // Single eye toggle (true -> false) reveals both hidden groups immediately.
+        UserDefaults.standard.set(false, forKey: key)
+        try await waitForSections(["Apple", "Hidden1", "Other"])
+
+        // Right-click unhide "Apple", then single eye toggle (false -> true) hides only "Hidden1".
+        try await self.chooseVisibilityMenuItem(for: "Apple", hidden: false, model: model)
+        try await waitForSections(["Apple", "Hidden1", "Other"])
+        UserDefaults.standard.set(true, forKey: key)
+        try await waitForSections(["Apple", "Other"])
+
+        // Right-click hide "Other": only "Apple" remains, "Hidden1" stays hidden.
+        try await self.chooseVisibilityMenuItem(for: "Other", hidden: true, model: model)
+        try await waitForSections(["Apple"])
+        #expect(UserDefaults.standard.bool(forKey: key))
+
+        // Re-showing hidden groups and updating custom display order / mode also syncs via the combined input.
+        UserDefaults.standard.set(false, forKey: key)
+        try await waitForSections(["Apple", "Hidden1", "Other"])
+        model.openProxyGroupOrderEditor()
+        let orderContext = try #require(model.proxyGroupOrderEditorContext)
+        #expect(model.saveProxyGroupOrder(["Other", "Hidden1", "Apple"], context: orderContext))
+        model.proxyGroupOrderEditorContext = nil
+        try await waitForSections(["Other", "Hidden1", "Apple"])
+
+        UserDefaults.standard.set(true, forKey: key)
+        try await waitForSections(["Apple"])
     }
 
     private func chooseVisibilityMenuItem(for name: String, hidden: Bool, model: AppViewModel) async throws {

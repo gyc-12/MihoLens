@@ -53,8 +53,12 @@ struct MenuBarRootView: TranslatingView {
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
-    @StateObject var rootViewModel = ProxyGroupsViewModel()
+    @StateObject var rootViewModel: ProxyGroupsViewModel
     @State private var tabScrollOffsets = Dictionary(uniqueKeysWithValues: RootTab.allCases.map { ($0, PanelScrollOffset()) })
+
+    init(rootViewModel: @autoclosure @escaping () -> ProxyGroupsViewModel = ProxyGroupsViewModel()) {
+        self._rootViewModel = StateObject(wrappedValue: rootViewModel())
+    }
     @Namespace var segmentedSelectionNamespace
 
     @State var switchingMode: CoreMode?
@@ -67,8 +71,6 @@ struct MenuBarRootView: TranslatingView {
     @State var footerBarHeight: CGFloat = 0
     @State var currentTabContentHeight: CGFloat = 0
     @AppStorage("miholens.proxy.group.hide_hidden") var hideHiddenProxyGroups: Bool = true
-    @AppStorage("miholens.proxy.group.sort_nodes_by_latency") var sortGroupNodesByLatency: Bool =
-        false
 
     var contentWidth: CGFloat {
         T.contentWidth
@@ -194,11 +196,28 @@ struct MenuBarRootView: TranslatingView {
                     cornerRadius: T.panelCornerRadius, style: .continuous))
     }
 
-    private func syncProxyGroupSections() {
-        self.rootViewModel.updateFilteredProxyGroups(
-            from: self.proxyStore.proxyGroups,
+    private struct ProxyGroupSectionInput: Equatable {
+        let groups: [ProxyGroup]
+        let hideHiddenGroups: Bool
+        let currentMode: CoreMode
+        let orderScope: ProxyGroupOrderScope?
+        let orderRevision: Int
+    }
+
+    private var proxyGroupSectionInput: ProxyGroupSectionInput {
+        ProxyGroupSectionInput(
+            groups: self.proxyStore.proxyGroups,
             hideHiddenGroups: self.hideHiddenProxyGroups,
             currentMode: self.appViewModel.currentMode,
+            orderScope: self.appViewModel.proxyGroupOrderScope,
+            orderRevision: self.appViewModel.proxyGroupOrderRevision)
+    }
+
+    private func syncProxyGroupSections(_ input: ProxyGroupSectionInput) {
+        self.rootViewModel.updateFilteredProxyGroups(
+            from: input.groups,
+            hideHiddenGroups: input.hideHiddenGroups,
+            currentMode: input.currentMode,
             displayOrder: self.appViewModel.preferredProxyGroupNames)
     }
 
@@ -207,7 +226,7 @@ struct MenuBarRootView: TranslatingView {
             .onAppear {
                 self.setCurrentTabWithoutAnimation(self.appViewModel.activeMenuTab)
                 self.appViewModel.setActiveMenuTab(self.rootViewModel.currentTab)
-                self.syncProxyGroupSections()
+                self.syncProxyGroupSections(self.proxyGroupSectionInput)
                 publishPreferredPanelHeight()
             }
             .onChange(of: self.rootViewModel.currentTab) { tab in
@@ -225,11 +244,10 @@ struct MenuBarRootView: TranslatingView {
             .onChange(of: self.popoverLayoutModel.maxPanelHeight) { _ in
                 publishPreferredPanelHeight()
             }
-            .onChange(of: self.proxyStore.proxyGroups) { _ in self.syncProxyGroupSections() }
-            .onChange(of: self.hideHiddenProxyGroups) { _ in self.syncProxyGroupSections() }
-            .onChange(of: self.appViewModel.currentMode) { _ in self.syncProxyGroupSections() }
-            .onChange(of: self.appViewModel.proxyGroupOrderScope) { _ in self.syncProxyGroupSections() }
-            .onChange(of: self.appViewModel.proxyGroupOrderRevision) { _ in self.syncProxyGroupSections() }
+            // Pass the new snapshot directly so legacy onChange never reads a stale @AppStorage capture on self.
+            .onChange(of: self.proxyGroupSectionInput) { input in
+                self.syncProxyGroupSections(input)
+            }
     }
 
     @ViewBuilder
