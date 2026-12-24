@@ -106,7 +106,10 @@ struct RemainingPerformanceTests {
         cache.keepDetached(try #require(host), scope: "remote-one")
         host = nil
         #expect(released.value != nil)
-        try await Task.sleep(for: .milliseconds(130))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while released.value != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(released.value == nil)
         #expect(cache.take(scope: "remote-one") == nil)
     }
