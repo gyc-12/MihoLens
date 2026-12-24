@@ -163,6 +163,22 @@ struct BatchAIUnlockTests {
         #expect(BatchUnlockDestination.choices(groups: [group], source: .group("AI"), providers: [:], items: items).isEmpty)
     }
 
+    @Test func providerVersionsInvalidateSameNameResultsForSelectionAndRetry() throws {
+        let original = Data(#"{"A":{"updatedAt":"first","proxies":[{"name":"US-01"}]},"B":{"updatedAt":"second"}}"#.utf8)
+        var providers = try JSONDecoder().decode([String: ProviderDetail].self, from: original)
+        let provider = BatchUnlockProviderSnapshot(source: .provider("A"), providers: providers)
+        let group = BatchUnlockProviderSnapshot(source: .group("AI"), providers: providers)
+        #expect(provider.matches(providers) && group.matches(providers))
+        providers["B"] = nil
+        #expect(provider.matches(providers) && !group.matches(providers))
+        providers = try JSONDecoder().decode([String: ProviderDetail].self, from: original)
+        providers["A"] = try JSONDecoder().decode(ProviderDetail.self, from:
+            Data(#"{"updatedAt":"third","proxies":[{"name":"US-01"}]}"#.utf8))
+        #expect(!provider.matches(providers) && !group.matches(providers))
+        providers["A"] = nil
+        #expect(!provider.matches(providers))
+    }
+
     @Test func jointCheckRequiresConfirmedGeoBeforeCopyRetryOrSelection() throws {
         let confirmed = BatchUnlockStatus.completed(result: .regionSupported("JPN"), googleLocation: .regionSupported("JP"), elapsedMs: 200)
         var items = [BatchUnlockNodeItem(nodeName: "JP", orderIndex: 0, status: confirmed),

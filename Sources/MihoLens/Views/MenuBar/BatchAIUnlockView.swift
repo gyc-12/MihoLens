@@ -43,6 +43,7 @@ struct BatchAIUnlockView: TranslatingView {
     @State private var selectedDestination: String?
     @State private var probeSession: UUID?
     @State private var probeGeneration: Int?
+    @State private var probeProviders: BatchUnlockProviderSnapshot?
     @State private var probeTask: Task<Void, Never>?
     @State private var probeRunID = BatchProbeRunID()
 
@@ -102,6 +103,23 @@ struct BatchAIUnlockView: TranslatingView {
         self.probeSession == self.appViewModel.controllerSessionID
             && self.probeGeneration == self.appViewModel.proxyProviderPresentationGeneration
             && !self.appViewModel.isRemoteTarget
+            && self.probeProviders?.source == self.resolvedSource
+            && self.probeProviders?.matches(self.proxyStore.proxyProvidersDetail) == true
+    }
+
+    // The panel polls provider metadata less frequently than it polls group membership.
+    private func verifyProviderVersions() async -> Bool {
+        guard self.hasCurrentResults, let snapshot = self.probeProviders else { return false }
+        guard let client = try? self.appViewModel.clientOrThrow(),
+              let summary: ProviderSummary = try? await client.request(.proxyProviders),
+              !Task.isCancelled, self.appViewModel.apiClient === client, self.hasCurrentResults,
+              self.probeProviders == snapshot else { return false }
+        let current = self.appViewModel.visibleRuntimeProviders(summary.providers)
+        guard snapshot.matches(current) else {
+            self.appViewModel.publishRuntimeProxyProviders(summary.providers)
+            return false
+        }
+        return true
     }
 
     private var destinations: [BatchUnlockDestination] {
@@ -275,6 +293,7 @@ struct BatchAIUnlockView: TranslatingView {
         }
         .onDisappear {
             self.stopProbe()
+            self.probeProviders = nil
         }
     }
 
@@ -534,7 +553,7 @@ struct BatchAIUnlockView: TranslatingView {
     }
 
     private func startProbe(retryOnly: Bool = false) {
-        guard !retryOnly || self.hasCurrentResults else { return }
+        guard let source = self.resolvedSource, !retryOnly || self.hasCurrentResults else { return }
         self.stopProbe()
         self.errorMessage = nil
 
@@ -567,6 +586,7 @@ struct BatchAIUnlockView: TranslatingView {
             self.filter = .all
             self.searchQuery = ""
         } else {
+            self.probeProviders = BatchUnlockProviderSnapshot(source: source, providers: self.proxyStore.proxyProvidersDetail)
             self.items = nodes.enumerated().map { idx, node in
                 BatchUnlockNodeItem(nodeName: node, orderIndex: idx, status: .pending)
             }
@@ -583,6 +603,14 @@ struct BatchAIUnlockView: TranslatingView {
         let runID = self.probeRunID.renew()
         self.probeTask = Task {
             do {
+                if retryOnly, !(await self.verifyProviderVersions()) {
+                    self.probeRunID.ifCurrent(runID) {
+                        self.probeProviders = nil
+                        self.finishAsCancelled()
+                    }
+                    return
+                }
+                try Task.checkCancellation()
                 try await context.probe.run(
                     configData: context.configData,
                     nodes: nodes,
@@ -670,6 +698,10 @@ struct BatchAIUnlockView: TranslatingView {
         self.switchingNode = nodeName
         Task {
             defer { self.switchingNode = nil }
+            guard await self.verifyProviderVersions() else {
+                self.probeProviders = nil
+                return
+            }
             guard self.selectedDestination == group, self.appViewModel.isCurrentControllerSession(session),
                   self.destinations.contains(where: { $0.id == group && $0.eligible.contains(nodeName) }) else { return }
             self.errorMessage = nil

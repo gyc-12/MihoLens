@@ -869,7 +869,7 @@
 "ui.batch_unlock.menu_action" = "Batch Unlock Check…";
 "ui.batch_unlock.group_label" = "Test source · Group";
 "ui.batch_unlock.provider_label" = "Test source · Provider";
-"ui.batch_unlock.stale" = "The configuration or core session changed. Retest before selecting a node.";
+"ui.batch_unlock.stale" = "The configuration, provider data, or core session could not be verified. Run a full test before selecting a node.";
 "ui.batch_unlock.target_label" = "Service";
 "ui.batch_unlock.target.gemini_and_google" = "Gemini + Geo";
 "ui.batch_unlock.target.google_location" = "Google Geo";

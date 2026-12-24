@@ -263,6 +263,28 @@ enum BatchUnlockCandidateBuilder {
     }
 }
 
+/// A provider may replace the server behind a name without changing the group membership.
+struct BatchUnlockProviderSnapshot: Equatable {
+    let source: BatchUnlockSource
+    let versions: [String: String?]
+
+    init(source: BatchUnlockSource, providers: [String: ProviderDetail]) {
+        self.source = source
+        switch source {
+        case let .provider(name):
+            self.versions = providers.filter { $0.key == name }.mapValues(\.updatedAt)
+        case .group:
+            // A group can include nested groups and dynamically selected provider nodes.
+            self.versions = providers.mapValues(\.updatedAt)
+        }
+    }
+
+    func matches(_ providers: [String: ProviderDetail]) -> Bool {
+        if let name = self.source.providerName, providers[name] == nil { return false }
+        return self == Self(source: self.source, providers: providers)
+    }
+}
+
 struct BatchUnlockDestination: Identifiable {
     let id: String
     let current: String?

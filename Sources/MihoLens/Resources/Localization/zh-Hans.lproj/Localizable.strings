@@ -869,7 +869,7 @@
 "ui.batch_unlock.menu_action" = "批量解锁检测…";
 "ui.batch_unlock.group_label" = "检测来源 · 策略组";
 "ui.batch_unlock.provider_label" = "检测来源 · 提供商";
-"ui.batch_unlock.stale" = "配置或核心会话已变更，请重新检测后再选用。";
+"ui.batch_unlock.stale" = "无法确认配置、提供商数据或核心会话仍与检测时一致，请完整复测后再选用。";
 "ui.batch_unlock.target_label" = "检测目标";
 "ui.batch_unlock.target.gemini_and_google" = "Gemini + 送中";
 "ui.batch_unlock.target.google_location" = "Google 送中";
