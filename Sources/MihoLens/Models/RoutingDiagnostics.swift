@@ -21,6 +21,19 @@ struct ProxyLatencySample: Decodable, Equatable, Hashable {
     }
 
     static func merge(api: [Self], previous: [Self]) -> [Self] {
+        // Preserve the merge semantics for unordered samples, duplicate times and manual URLs.
+        if api.count <= ProxyDelayHistory.limit, api == previous {
+            var last: Date?
+            var canonical = true
+            for sample in api {
+                guard sample.delay >= 0, let time = sample.time, last.map({ $0 < time }) ?? true else {
+                    canonical = false
+                    break
+                }
+                last = time
+            }
+            if canonical { return previous }
+        }
         let validAPI = api.filter { $0.delay >= 0 }
         guard !validAPI.isEmpty else { return Array(previous.suffix(ProxyDelayHistory.limit)) }
         // If the newest API reading has no timestamp, its age is unknown. Do

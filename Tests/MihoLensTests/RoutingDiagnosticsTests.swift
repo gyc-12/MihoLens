@@ -30,6 +30,12 @@ struct RoutingDiagnosticsTests {
         #expect(twice.last?.isStale(now: Date(timeIntervalSince1970: 1795310400), interval: 60) == true)
     }
 
+    @Test func matchingSnapshotsStillNormalizeUnsortedAndRepeatedTimes() {
+        let samples = [3, 1, 2, 1].map { ProxyLatencySample(delay: $0, time: Date(timeIntervalSince1970: Double($0))) }
+        let result = ProxyLatencySample.merge(api: samples, previous: samples)
+        #expect(result.map(\.delay) == [1, 2, 3])
+    }
+
     @Test func olderAPIHistoryDoesNotReplaceManualResultAndMissingTimeStaysUnknown() throws {
         let date = Date(timeIntervalSince1970: 1000)
         let manual = ProxyLatencySample(delay: 21, time: date, testURL: "http://127.0.0.1/check")
