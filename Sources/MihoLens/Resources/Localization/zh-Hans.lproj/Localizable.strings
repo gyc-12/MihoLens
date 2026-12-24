@@ -1172,3 +1172,19 @@
 "ui.selection.auto" = "自动选择";
 "ui.selection.unknown" = "固定状态未知";
 "ui.selection.unconfirmed" = "未能确认选择已生效，请刷新查看。";
+
+"ui.review.rules" = "规则   +%d   −%d";
+"ui.review.reordered" = "已有规则的相对顺序会变化";
+"ui.review.other" = "其他配置项也有变化，请核对来源。";
+"ui.review.active" = "当前选中的成员将被移除：%@";
+"ui.review.restore" = "恢复此版本";
+"ui.review.apply" = "确认更新";
+"ui.review.save" = "仅另存新版本";
+"ui.review.restore_title" = "恢复预览 · %@";
+"ui.review.title" = "订阅更新预览 · %@";
+"ui.review.note" = "整份 YAML 将被替换，可能覆盖本地编辑。下方列出新增、移除和变动的摘要，未展示全部内容。另存为本地配置可保留原文件。";
+"ui.review.copy" = "已另存为本地配置，原文件与订阅未改变。";
+"ui.review.history" = "本地版本历史…";
+"ui.review.empty" = "此配置暂无本地备份。";
+"ui.review.history_note" = "选择版本查看差异。仅恢复主配置，外部文件和订阅关系不变，后续订阅更新仍可能覆盖。";
+"ui.review.preview" = "查看差异";

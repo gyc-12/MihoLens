@@ -73,7 +73,7 @@ extension AppViewModel {
             guard sources[name] == remoteConfigSubscriptions[name] else { continue }
             switch await refreshRemoteConfigFile(named: name) {
             case .applied, .saved: updated += 1
-            case .unchanged: break
+            case .unchanged, .copied: break
             case nil: failed += 1
             }
         }
@@ -247,7 +247,7 @@ extension AppViewModel {
     }
 
     @discardableResult
-    func refreshRemoteConfigFile(named fileName: String) async -> ReplacementResult? {
+    func refreshRemoteConfigFile(named fileName: String, automatic: Bool = false) async -> ReplacementResult? {
         guard remoteConfigMenuState(for: fileName).phase != .refreshing,
               let directory = ensureConfigDirectoryAvailable() else { return nil }
         pruneRemoteConfigSubscriptionsIfNeeded()
@@ -267,14 +267,23 @@ extension AppViewModel {
             guard let remoteURL = URL(string: source.urlString), isSupportedRemoteConfigURL(remoteURL),
                   let target = configService.availableConfigs.first(where: { $0.lastPathComponent == fileName }),
                   target.deletingLastPathComponent() == directory else { throw QuickRuleError.invalidConfig }
-            let result = try await replaceNativeConfig(at: target, fromSubscription: true) {
+            let review: ((ConfigReview) -> LocalImportChoice)? = automatic ? nil : {
+                self.confirmConfigReview($0, name: fileName, restoring: false)
+            }
+            let result = try await replaceNativeConfig(at: target, fromSubscription: true, review: review) {
                 try await self.downloadRemoteConfigData(from: remoteURL, userAgent: self.remoteSubscriptionUserAgent())
             }
             phase = .idle
-            if result != .unchanged {
+            if case let .copied(copy) = result {
+                runModalAlert(style: .informational, message: tr("log.config.saved", copy),
+                              informative: tr("ui.review.copy"), buttons: [tr("ui.action.ok")])
+            } else if result != .unchanged {
                 appendLog(level: "info", message: tr(result == .applied ? "log.config.applied" : "log.config.saved", fileName))
             }
             return result
+        } catch is CancellationError {
+            phase = .idle
+            return .unchanged
         } catch {
             appendLog(level: "error", message: tr("log.config.remote.update_item_failed", fileName, configErrorText(error)))
             return nil
@@ -567,7 +576,7 @@ extension AppViewModel {
         for fileName in due {
             guard !Task.isCancelled else { break }
             if isRemoteTarget, activeConfigURL?.lastPathComponent == fileName { continue }
-            await self.refreshRemoteConfigFile(named: fileName)
+            await self.refreshRemoteConfigFile(named: fileName, automatic: true)
         }
     }
 
