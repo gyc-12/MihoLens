@@ -244,6 +244,31 @@ struct QuitBehaviorTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func resumedCoreUsesVerifiedVisibilityEvenIfPollingFinishesFirst(delayedSnapshot: Bool) throws {
+        let core = QuitTestCore()
+        let env = try NativeRuleTestEnvironment(coreOverride: core)
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let data = try Data(contentsOf: env.config)
+        core.handoff = .init(configDigest: BackgroundCoreContext.digest(url: env.config, data: data), proxy: nil)
+        if delayedSnapshot { model.nativeProxyProviderDocument = nil }
+        try #require(model.resumeBackgroundCoreIfPresent())
+        let stale = ProxyGroupsResponse(proxies: [
+            "香港节点": .init(name: "香港节点", all: ["DIRECT"], hidden: false),
+            "OpenAI": .init(name: "OpenAI", all: ["DIRECT"], hidden: true),
+        ])
+        model.applyProxyGroupsResponse(stale, proxyProviders: [:])
+        if delayedSnapshot { model.refreshNativeProxyProviderDocument() }
+        for _ in 0..<2 {
+            #expect(model.proxyGroups.first { $0.name == "香港节点" }?.hidden == true)
+            #expect(model.proxyGroups.first { $0.name == "OpenAI" }?.hidden == false)
+            model.applyProxyGroupsResponse(stale, proxyProviders: [:])
+        }
+        model.rememberAppliedProviderConfig(url: env.config, data: data)
+        #expect(model.appliedProviderConfig?.groupVisibilityOverrides.isEmpty == true)
+    }
+
     @Test func changedProfileCannotBeTreatedAsTheAppliedBaseline() throws {
         let core = QuitTestCore()
         let env = try NativeRuleTestEnvironment(coreOverride: core)

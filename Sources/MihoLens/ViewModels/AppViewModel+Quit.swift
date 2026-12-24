@@ -184,7 +184,7 @@ extension AppViewModel {
             return true
         }
         _ = self.applyExternalControllerFromSelectedConfigFile(configPath: url.path, data: data)
-        self.rememberAppliedProviderConfig(url: url, data: data)
+        self.rememberAppliedProviderConfig(url: url, data: data, resumingCore: true)
         return true
     }
 }

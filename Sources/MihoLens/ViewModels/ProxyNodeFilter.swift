@@ -115,20 +115,31 @@ final class SubgroupHoverIntent {
     }
 }
 
-enum NestedSelectorResolver {
+enum NestedProxyGroupResolver {
+    enum MemberInteraction: Equatable {
+        case select
+        case inspect
+    }
+
+    struct Target: Equatable {
+        let group: ProxyGroup
+        let memberInteraction: MemberInteraction
+    }
+
     static let maxDepth = 2
 
     static func resolve(
         named node: String,
         in groups: [ProxyGroup],
-        ancestors: Set<String>) -> ProxyGroup?
+        ancestors: Set<String>) -> Target?
     {
-        guard ancestors.count < Self.maxDepth, !ancestors.contains(node) else { return nil }
-        guard let candidate = groups.first(where: { $0.name == node }),
-              candidate.type?.caseInsensitiveCompare("Selector") == .orderedSame,
-              !candidate.all.isEmpty else {
-            return nil
+        guard ancestors.count < Self.maxDepth, !ancestors.contains(node),
+              let group = groups.first(where: { $0.name == node }), !group.all.isEmpty
+        else { return nil }
+        switch group.type?.lowercased() {
+        case "selector": return Target(group: group, memberInteraction: .select)
+        case "fallback": return Target(group: group, memberInteraction: .inspect)
+        default: return nil
         }
-        return candidate
     }
 }

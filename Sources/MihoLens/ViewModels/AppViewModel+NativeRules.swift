@@ -143,6 +143,7 @@ extension AppViewModel {
         nativeSnifferSnapshot = snapshot.sniffer
         nativeRuleDocument = try? snapshot.rules.get()
         nativeProxyProviderDocument = try? snapshot.providers.get()
+        self.restoreGroupVisibilityIfNeeded()
         if case let .failure(error) = snapshot.rules { nativeRuleDocumentError = quickRuleErrorText(error) }
         else { nativeRuleDocumentError = nil }
         if case let .failure(error) = snapshot.providers { nativeProxyProviderError = proxyProviderErrorText(error) }

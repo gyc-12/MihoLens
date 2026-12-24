@@ -12,6 +12,8 @@ struct NativeGroupEditorView: TranslatingView {
     @State private var includeAllProviders: Bool
     @State private var filterPattern: String
     @State private var excludeFilterPattern: String
+    @State private var showingRegionPresets = false
+    @State private var regionSelection: Set<NativeGroupRegionPreset> = []
     @State private var confirmDelete = false
     @State private var saving = false
     @State private var error: String?
@@ -103,6 +105,7 @@ struct NativeGroupEditorView: TranslatingView {
             }
         }
         let filtered = pool.filter { nodeName in
+            if context.group?.disabledNodes.contains(nodeName) == true { return false }
             let range = NSRange(nodeName.startIndex..<nodeName.endIndex, in: nodeName)
             if let includeRegex, includeRegex.firstMatch(in: nodeName, range: range) == nil { return false }
             if let excludeRegex, excludeRegex.firstMatch(in: nodeName, range: range) != nil { return false }
@@ -230,9 +233,13 @@ struct NativeGroupEditorView: TranslatingView {
                         }
                     }
                     SheetField(title: tr("ui.groups.filter")) {
-                        TextField("(?i)US|美国", text: $filterPattern)
-                            .labelsHidden().textFieldStyle(.roundedBorder)
-                            .font(.appMono(size: MenuBarLayoutTokens.FontSize.caption))
+                        HStack(spacing: 8) {
+                            TextField(tr("ui.groups.filter"), text: $filterPattern, prompt: Text(verbatim: "(?i)US|美国"))
+                                .labelsHidden().textFieldStyle(.roundedBorder)
+                                .font(.appMono(size: MenuBarLayoutTokens.FontSize.caption))
+                                .accessibilityIdentifier("group-include-regex")
+                            self.regionPresetButton
+                        }
                     }
                     SheetField(title: tr("ui.groups.exclude_filter")) {
                         TextField("(?i)剩余|到期|官网", text: $excludeFilterPattern)
@@ -277,6 +284,29 @@ struct NativeGroupEditorView: TranslatingView {
         .alert(tr("ui.groups.delete_confirm", context.group?.name ?? ""), isPresented: $confirmDelete) {
             Button(tr("ui.action.cancel"), role: .cancel) {}
             Button(tr("ui.action.delete"), role: .destructive) { deleteGroup() }
+        }
+    }
+
+    private var regionPresetButton: some View {
+        Button {
+            self.regionSelection = NativeGroupRegionPreset.selection(in: self.filterPattern.trimmedNonEmpty)
+            self.showingRegionPresets = true
+        } label: {
+            Label(self.tr("ui.groups.filter_regions"), systemImage: "globe")
+                .fixedSize()
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier("group-region-presets")
+        .popover(isPresented: self.$showingRegionPresets) {
+            NativeGroupRegionPicker(
+                selection: self.$regionSelection,
+                originalPattern: self.filterPattern.trimmedNonEmpty,
+                onCancel: { self.showingRegionPresets = false },
+                onApply: { pattern in
+                    self.filterPattern = pattern
+                    self.showingRegionPresets = false
+                })
+                .environmentObject(self.appViewModel)
         }
     }
 

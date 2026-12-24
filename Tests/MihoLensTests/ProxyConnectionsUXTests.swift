@@ -103,6 +103,33 @@ struct ProxyConnectionsUXTests {
         return environment
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func nodeSelectedAfterValidationRestoresOnlyTheFile() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let env = try environment(core: RuntimeTestCore(binary: binary))
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        let original = Data("proxy-groups:\n  - {name: Group, type: select, proxies: [DIRECT, REJECT]}\nrules: ['MATCH,Group']\n".utf8)
+        try original.write(to: env.config)
+        model.rememberAppliedProviderConfig(url: env.config, data: original)
+        model.refreshNativeProxyProviderDocument()
+        let document = try #require(model.nativeProxyProviderDocument)
+        let before = Data(#"{"proxies":{"Group":{"name":"Group","now":"DIRECT","all":["DIRECT","REJECT"]}}}"#.utf8)
+        let changed = Data(#"{"proxies":{"Group":{"name":"Group","now":"REJECT","all":["DIRECT","REJECT"]}}}"#.utf8)
+        model.applyProxyGroupsResponse(try JSONDecoder().decode(ProxyGroupsResponse.self, from: before), proxyProviders: [:])
+        TestController.reply(.afterTargetChange(before) {
+            TestController.reply(.http(200, changed), to: "GET /proxies")
+        }, to: "GET /proxies")
+        let change = NativeGroupNodeChange(group: "Group", node: "REJECT", disabled: true)
+        await #expect(throws: NativeProxyProviderError.nodeCurrentlyInUse) {
+            _ = try await model.saveProxyProvider(.setGroupNodeDisabled(change), document: document, fallback: nil)
+        }
+        #expect(TestController.calls.filter { $0 == "GET /proxies" }.count >= 2)
+        #expect(!TestController.calls.contains("PUT /configs"))
+        #expect(try Data(contentsOf: env.config) == original)
+        #expect(model.nativeProvidersMatchRunningConfig)
+    }
+
     @Test(arguments: [false, true])
     func coreFlagSaveRollsBackOnRejectedOrIgnoredPatch(rejected: Bool) async throws {
         let env = try environment()
@@ -1575,21 +1602,28 @@ struct ProxyConnectionsUXTests {
         #expect(model.proxyStore.proxyDialerProxies.isEmpty)
     }
 
-    @Test func nestedSelectorResolverGuardsNonSelectorsCyclesAndDepth() {
+    @Test func nestedProxyGroupResolverSeparatesManualSelectionFromFallbackInspection() {
         let jpManual = ProxyGroup(name: "JP-手动", type: "Selector", now: "JP-01", all: ["JP-01", "JP-02", "PROXY"])
         let jpAuto = ProxyGroup(name: "JP", type: "URLTest", now: "JP-01", all: ["JP-01", "JP-02"])
-        let emptyManual = ProxyGroup(name: "Empty-手动", type: "Selector", now: nil, all: [])
-        let fallbackGroup = ProxyGroup(name: "Fallback", type: "Fallback", now: "JP-01", all: ["JP-01"])
-        let proxy = ProxyGroup(name: "PROXY", type: "Selector", now: "JP-手动", all: ["JP-手动", "JP", "Empty-手动", "Fallback", "PROXY"])
-        let groups = [proxy, jpManual, jpAuto, emptyManual, fallbackGroup]
+        let balanced = ProxyGroup(name: "Balanced", type: "LoadBalance", now: "JP-01", all: ["JP-01", "JP-02"])
+        let emptyManual = ProxyGroup(name: "Empty-手动", type: "Selector", all: [])
+        let emptyFallback = ProxyGroup(name: "Empty-Auto", type: "Fallback", all: [])
+        let fallback = ProxyGroup(name: "AI-799-US", type: "Fallback", now: "799-US-slow", all: ["799-US-slow", "799-US-T1"])
+        let proxy = ProxyGroup(name: "AI", type: "Selector", now: fallback.name, all: [fallback.name, jpManual.name])
+        let groups = [proxy, jpManual, jpAuto, balanced, emptyManual, emptyFallback, fallback]
 
-        #expect(NestedSelectorResolver.resolve(named: "JP-手动", in: groups, ancestors: ["PROXY"]) == jpManual)
-        #expect(NestedSelectorResolver.resolve(named: "JP", in: groups, ancestors: ["PROXY"]) == nil)
-        #expect(NestedSelectorResolver.resolve(named: "Fallback", in: groups, ancestors: ["PROXY"]) == nil)
-        #expect(NestedSelectorResolver.resolve(named: "Empty-手动", in: groups, ancestors: ["PROXY"]) == nil)
-        #expect(NestedSelectorResolver.resolve(named: "PROXY", in: groups, ancestors: ["PROXY"]) == nil)
-        #expect(NestedSelectorResolver.resolve(named: "PROXY", in: groups, ancestors: ["PROXY", "JP-手动"]) == nil)
-        #expect(NestedSelectorResolver.resolve(named: "JP-手动", in: groups, ancestors: ["A", "B"]) == nil)
+        func resolve(_ name: String, ancestors: Set<String> = ["AI"]) -> NestedProxyGroupResolver.Target? {
+            NestedProxyGroupResolver.resolve(named: name, in: groups, ancestors: ancestors)
+        }
+        #expect(resolve(fallback.name)?.group == fallback)
+        #expect(resolve(fallback.name)?.memberInteraction == .inspect)
+        #expect(resolve(jpManual.name)?.group == jpManual)
+        #expect(resolve(jpManual.name)?.memberInteraction == .select)
+        for name in [jpAuto.name, balanced.name, emptyManual.name, emptyFallback.name, proxy.name] {
+            #expect(resolve(name) == nil)
+        }
+        #expect(resolve(fallback.name, ancestors: [fallback.name]) == nil)
+        #expect(resolve(jpManual.name, ancestors: [proxy.name, fallback.name]) == nil)
     }
 
     @Test func cascadeLayoutAndSideLockAdaptToAvailableScreenSpace() throws {
@@ -1631,7 +1665,8 @@ private final class RuntimeTestCore: MihomoControlling, Sendable {
     let validations = OSAllocatedUnfairLock(initialState: [Data]())
     var isRunning: Bool { running.withLock { $0 } }
     var status: CoreLifecycleStatus { isRunning ? .running(pid: 42) : .stopped }
-    var detectedBinaryPath: String? { nil }
+    let detectedBinaryPath: String?
+    init(binary: String? = nil) { self.detectedBinaryPath = binary }
     func validateConfigAsync(configPath: String) async throws {
         let bytes = try Data(contentsOf: URL(fileURLWithPath: configPath))
         validations.withLock { $0.append(bytes) }

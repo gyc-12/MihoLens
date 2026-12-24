@@ -15,7 +15,8 @@ struct ProxyProviderProbe {
     let binary: String
     let home: URL
 
-    func inspect(_ edit: NativeProxyProviderEdit, selectedNodes: [String: String] = [:]) async throws -> ProxyProviderProbeResult {
+    func inspect(_ edit: NativeProxyProviderEdit, selectedNodes: [String: String] = [:],
+                 cachedSubscriptionsOnly: Bool = false) async throws -> ProxyProviderProbeResult {
         let service = NativeProxyProviderService()
         let root = try service.expandedConfig(edit.file.updatedData)
         let active = try service.providerFields(root)
@@ -53,8 +54,13 @@ struct ProxyProviderProbe {
                    FileManager.default.isReadableFile(atPath: original.path) {
                     // Always copy the contents into the probe directory; never share a live cache path.
                     try FileManager.default.copyItem(at: original, to: target)
-                } else if type == "file" {
+                } else if type == "file" || cachedSubscriptionsOnly {
                     throw NativeProxyProviderError.sourceFailed
+                }
+                if cachedSubscriptionsOnly && type == "http" {
+                    // Restrict this membership check to a copied subscription cache (no URL request).
+                    value["type"] = Node("file")
+                    value["url"] = nil
                 }
                 value["path"] = Node(target.lastPathComponent)
                 value["interval"] = 0

@@ -3,6 +3,26 @@ import SwiftUI
 // swiftlint:disable:next type_name
 private typealias T = MenuBarLayoutTokens
 
+extension CompactMenuItem {
+    @MainActor
+    static func proxyGroupDisplayOrder(model: AppViewModel) -> Self {
+        .action(model.tr("ui.groups.reorder"), isDisabled: !model.canOrderProxyGroups, symbol: "arrow.up.arrow.down") {
+            model.openProxyGroupOrderEditor()
+        }
+    }
+
+    @MainActor
+    static func groupVisibility(named name: String, model: AppViewModel) -> Self? {
+        guard model.canEditNativeProxyGroup(name),
+              let group = model.nativeProxyProviderDocument?.groups.first(where: { $0.name == name })
+        else { return nil }
+        let hidden = !group.hidden
+        return .action(model.tr(hidden ? "ui.groups.hide" : "ui.groups.unhide"), symbol: hidden ? "eye.slash" : "eye") {
+            Task { await model.setNativeProxyGroupHidden(name, hidden: hidden) }
+        }
+    }
+}
+
 extension ProxyTabView {
     var proxyProvidersSection: some View {
         let document = appViewModel.nativeProxyProviderDocument
@@ -277,6 +297,7 @@ extension ProxyTabView {
             .toggle(tr("ui.groups.fold"), isOn: appViewModel.foldTimeoutNodes) { isOn in
                 appViewModel.foldTimeoutNodes = isOn
             },
+            .proxyGroupDisplayOrder(model: self.appViewModel),
         ]
 
         guard appViewModel.canManageProxyProviders,
@@ -471,10 +492,6 @@ extension ProxyTabView {
             .nativeContextMenu {
                 self.proxyGroupRowContextMenu(for: group)
             }
-            self.compactAsyncIconButton(symbol: "sparkles", label: tr("ui.batch_unlock.menu_action"), tint: nativeIndigo,
-                                        size: 22, fontSize: T.FontSize.callout, isRevealed: revealed) {
-                appViewModel.networkCheckContext = .batch(.group(group.name))
-            }
             self.compactAsyncIconButton(symbol: "gauge", label: tr("ui.action.test_latency"), tint: nativeTeal,
                                         isLoading: testing, size: 22, fontSize: T.FontSize.callout, isRevealed: revealed) {
                 await appViewModel.refreshGroupLatency(group)
@@ -506,9 +523,7 @@ extension ProxyTabView {
     }
 
     private func canEditProxyGroup(named groupName: String) -> Bool {
-        appViewModel.canStartProxyProviderEdit
-            && appViewModel.nativeProvidersMatchRunningConfig
-            && appViewModel.nativeProxyProviderDocument?.groups.contains(where: { $0.name == groupName }) == true
+        self.appViewModel.canEditNativeProxyGroup(groupName)
     }
 
     private func proxyGroupRowContextMenu(for group: ProxyGroup) -> [CompactMenuItem] {
@@ -528,6 +543,9 @@ extension ProxyTabView {
             items.append(.action(tr("ui.groups.edit"), symbol: "pencil") {
                 model.openGroupEditor(group.name)
             })
+        }
+        if let visibility = CompactMenuItem.groupVisibility(named: group.name, model: model) {
+            items.append(visibility)
         }
         return items
     }
@@ -634,16 +652,74 @@ struct ProxyGroupPopoverBody<Header: View, Row: View>: View {
     let timedOut: Set<String>
     let delayForNode: (String) -> Int?
     let language: AppLanguage
+    var hiddenNodes: Set<String> = []
+    var disabledNodes: Set<String> = []
+    var onReenable: ((String) -> Void)? = nil
     @ViewBuilder let header: () -> Header
     @ViewBuilder let row: (String) -> Row
 
+    @State private var showsHidden = false
+    @State private var showsDisabled = false
+
     var body: some View {
+        let hiddenCount = self.nodes.lazy.filter { self.hiddenNodes.contains($0) }.count
+        let disabledTab = self.showsDisabled && !self.disabledNodes.isEmpty
+        let visible = ProxyGroupNodeVisibility.displayed(self.nodes, hidden: self.hiddenNodes, showHidden: self.showsHidden)
         VStack(alignment: .leading, spacing: 0) {
             self.header()
-            FoldableNodesList(nodes: self.nodes, folded: self.folded, timedOut: self.timedOut, language: self.language,
-                              typeForNode: self.typeForNode, delayForNode: self.delayForNode,
-                              embedsScrollView: true, selectedNode: self.selectedNode, row: self.row)
+            if hiddenCount > 0 || !self.disabledNodes.isEmpty {
+                HStack(spacing: T.space4) {
+                    if hiddenCount > 0 && !disabledTab {
+                        self.filterChip(title: self.text("ui.nodes.visibility.hidden"),
+                                        count: hiddenCount, selected: self.showsHidden) { self.showsHidden.toggle() }
+                            .help(self.text("ui.nodes.visibility.help"))
+                            .accessibilityAddTraits(self.showsHidden ? .isSelected : [])
+                    }
+                    if !self.disabledNodes.isEmpty {
+                        self.filterChip(title: self.text("ui.nodes.eligibility.disabled"),
+                                        count: self.disabledNodes.count, selected: disabledTab) { self.showsDisabled.toggle() }
+                            .help(self.text("ui.nodes.eligibility.disabled_help"))
+                            .accessibilityAddTraits(disabledTab ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, T.space4).padding(.bottom, T.space4)
+            }
+
+            if disabledTab {
+                self.disabledList
+            } else if visible.isEmpty && hiddenCount > 0 {
+                SheetNote(text: self.text("ui.nodes.visibility.all_hidden"), symbol: "eye.slash")
+                    .padding(.horizontal, T.space4)
+            } else {
+                FoldableNodesList(nodes: visible, folded: self.folded, timedOut: self.timedOut, language: self.language,
+                                  typeForNode: self.typeForNode, delayForNode: self.delayForNode,
+                                  embedsScrollView: true, selectedNode: self.selectedNode, row: self.row)
+            }
         }
+    }
+
+    private func text(_ key: String) -> String { L10n.t(key, language: self.language) }
+
+    private var disabledList: some View {
+        ScrollView(.vertical) {
+            LazyVStack(spacing: T.space2) {
+                ForEach(self.disabledNodes.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }), id: \.self) { node in
+                    HStack(spacing: T.space6) {
+                        Image(systemName: "nosign").foregroundStyle(self.nativeSecondaryLabel).accessibilityHidden(true)
+                        Text(verbatim: node).lineLimit(1).truncationMode(.middle).help(node)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let onReenable {
+                            Button(self.text("ui.nodes.eligibility.enable_short")) { onReenable(node) }
+                                .appBorderedButtonStyle().controlSize(.small)
+                        }
+                    }
+                    .font(.app(size: T.FontSize.caption))
+                    .padding(.horizontal, T.space6).frame(minHeight: 32)
+                }
+            }
+        }
+        .background { PanelScrollIndicatorGuard() }
+        .scrollIndicators(.hidden)
     }
 }
 
@@ -787,8 +863,10 @@ struct ProxyGroupPopoverNodeItem: View {
     var expandSubgroupLabel: String? = nil
     var onToggleSubgroup: (() -> Void)? = nil
     var onRowHoverChanged: ((Bool) -> Void)? = nil
+    var hiddenInGroup = false
     let onTestLatency: () async -> Void
-    let action: () -> Void
+    // Automatic groups are inspectable without making their member rows selection buttons.
+    let action: (() -> Void)?
 
     @State private var isHovered = false
     @FocusState private var isFocused: Bool
@@ -802,11 +880,12 @@ struct ProxyGroupPopoverNodeItem: View {
             let chain = self.selectionChainHelpText ?? "\(self.title) → \(resolvedSelectionText)"
             let details = [self.typeText, self.delayText].compactMap { $0 }.joined(separator: " · ")
             self.row(height: 46) {
-                Button(action: self.action) {
+                self.selectionControl {
                     VStack(alignment: .leading, spacing: T.space2) {
                         HStack(spacing: T.space6) {
                             self.selectionIndicator
                             self.nodeTitle
+                            self.hiddenBadge
                             self.dialerTag
                             if let typeText { SemanticTag(text: typeText, tint: self.nativeTeal).fixedSize() }
                             Spacer(minLength: 0)
@@ -825,10 +904,11 @@ struct ProxyGroupPopoverNodeItem: View {
             .help(chain + "\n" + details)
         } else {
             self.row(height: 40) {
-                Button(action: self.action) {
+                self.selectionControl {
                     HStack(spacing: T.space6) {
                         self.selectionIndicator
                         self.nodeTitle
+                        self.hiddenBadge
                         self.dialerTag
                         Spacer(minLength: 0)
                         if let typeText { SemanticTag(text: typeText, tint: self.nativeTeal) }
@@ -836,6 +916,15 @@ struct ProxyGroupPopoverNodeItem: View {
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func selectionControl<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if let action = self.action {
+            Button(action: action, label: label)
+                .buttonStyle(.plain).focused(self.$isFocused)
+        } else {
+            label().accessibilityElement(children: .combine)
         }
     }
 
@@ -859,6 +948,15 @@ struct ProxyGroupPopoverNodeItem: View {
             .font(.app(size: T.FontSize.caption)).frame(width: Self.indicatorWidth).accessibilityHidden(true)
     }
 
+    @ViewBuilder private var hiddenBadge: some View {
+        if self.hiddenInGroup {
+            let label = L10n.t("ui.nodes.visibility.hidden_label", language: self.language)
+            Label(label, systemImage: "eye.slash")
+                .labelStyle(.iconOnly).font(.app(size: T.FontSize.caption))
+                .foregroundStyle(self.nativeSecondaryLabel).help(label)
+        }
+    }
+
     private var nodeTitle: some View {
         Text(self.title)
             .font(.app(size: T.FontSize.callout, weight: self.selected ? .semibold : .regular))
@@ -874,7 +972,6 @@ struct ProxyGroupPopoverNodeItem: View {
             .accessibilityHidden(!revealed && !self.isTesting)
         return HStack(spacing: T.space6) {
             selection()
-                .buttonStyle(.plain).focused(self.$isFocused)
                 .accessibilityAddTraits(self.selected ? .isSelected : [])
             if self.resolvedSelectionText != nil {
                 ZStack(alignment: .bottomTrailing) { badge; age }.fixedSize()
@@ -979,9 +1076,9 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
     @State private var isHoveringSecondaryColumn = false
     @State private var hoverIntent = SubgroupHoverIntent()
 
-    private var activeSubgroup: ProxyGroup? {
+    private var activeSubgroup: NestedProxyGroupResolver.Target? {
         guard let expandedSubgroupName else { return nil }
-        return NestedSelectorResolver.resolve(
+        return NestedProxyGroupResolver.resolve(
             named: expandedSubgroupName,
             in: self.proxyStore.proxyGroups,
             ancestors: [self.group.name])
@@ -1026,7 +1123,7 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
             .onDisappear {
                 self.resetSubgroupState()
             }
-            .onChange(of: self.activeSubgroup?.name) { activeName in
+            .onChange(of: self.activeSubgroup?.group.name) { activeName in
                 if activeName == nil, self.expandedSubgroupName != nil {
                     self.resetSubgroupState()
                 }
@@ -1037,8 +1134,8 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
         ProxyCascadeColumns(layout: layout) {
             self.primaryColumn(dismiss: dismiss, expandDirection: self.placement.attachmentSide)
         } secondary: { showsBackButton in
-            if let subGroup = self.activeSubgroup {
-                self.secondaryColumn(subGroup: subGroup, showsBackButton: showsBackButton)
+            if let target = self.activeSubgroup {
+                self.secondaryColumn(target: target, showsBackButton: showsBackButton, dismiss: dismiss)
             }
         }
     }
@@ -1047,6 +1144,8 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
         let nodes = self.sortGroupNodesByLatency ? self.sortedNodes(self.group) : self.defaultNodes(self.group)
         let folded = self.appViewModel.foldedNodes(in: self.group)
         let ancestors: Set<String> = [self.group.name]
+        let hidden = self.appViewModel.hiddenNodes(inProxyGroup: self.group.name)
+        let disabled = self.appViewModel.configuredDisabledNodes(inProxyGroup: self.group.name)
         return ProxyGroupPopoverBody(
             nodes: nodes,
             folded: folded,
@@ -1055,6 +1154,9 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
             timedOut: self.proxyStore.timedOutNodes,
             delayForNode: { self.appViewModel.delayValue(group: self.group.name, node: $0) },
             language: self.language,
+            hiddenNodes: hidden,
+            disabledNodes: disabled,
+            onReenable: { self.openReenable(node: $0, group: self.group.name, dismiss: dismiss) },
             header: {
                 self.groupHeader(name: self.group.name, count: self.group.all.count, iconURL: self.iconURL) {
                     HStack(spacing: T.space2) {
@@ -1089,11 +1191,11 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
             row: { node in
                 let samples = self.appViewModel.delaySamples(group: self.group.name, node: node)
                 let summary = self.appViewModel.resolvedProxySelectionSummary(for: node)
-                let nestedSelector = NestedSelectorResolver.resolve(
+                let expandableGroup = NestedProxyGroupResolver.resolve(
                     named: node,
                     in: self.proxyStore.proxyGroups,
                     ancestors: ancestors)
-                let isExpanded = nestedSelector != nil && self.expandedSubgroupName == node
+                let isExpanded = expandableGroup != nil && self.expandedSubgroupName == node
                 ProxyGroupPopoverNodeItem(
                     title: node,
                     typeText: self.proxyStore.proxyNodeTypes[node].trimmedNonEmpty,
@@ -1108,34 +1210,44 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
                     selected: node == self.group.now,
                     testLatencyLabel: self.tr("ui.action.test_latency"),
                     isSubgroupExpanded: isExpanded,
-                    expandSubgroupDirection: nestedSelector != nil ? expandDirection : nil,
-                    expandSubgroupLabel: nestedSelector.map { self.tr("ui.nodes.expand_subgroup", $0.name) },
-                    onToggleSubgroup: nestedSelector.map { target in
+                    expandSubgroupDirection: expandableGroup != nil ? expandDirection : nil,
+                    expandSubgroupLabel: expandableGroup.map { self.tr("ui.nodes.expand_subgroup", $0.group.name) },
+                    onToggleSubgroup: expandableGroup.map { target in
                         {
                             self.hoverIntent.cancel()
-                            if self.expandedSubgroupName == target.name {
+                            if self.expandedSubgroupName == target.group.name {
                                 self.expandedSubgroupName = nil
                             } else {
-                                self.expandedSubgroupName = target.name
+                                self.expandedSubgroupName = target.group.name
                             }
                         }
                     },
                     onRowHoverChanged: { hovering in
-                        self.handlePrimaryRowHover(node: node, isNestedSelector: nestedSelector != nil, hovering: hovering)
+                        self.handlePrimaryRowHover(node: node, isExpandableGroup: expandableGroup != nil, hovering: hovering)
                     },
+                    hiddenInGroup: hidden.contains(node),
                     onTestLatency: { await self.appViewModel.refreshProxyLatency(group: self.group.name, node: node) },
                     action: {
                         dismiss()
                         Task { await self.appViewModel.switchProxy(group: self.group.name, target: node) }
                     })
+                    .nativeContextMenu {
+                        CompactMenuItem.groupNodeActions(node: node, group: self.group.name, model: self.appViewModel,
+                                                         beforeEditing: { dismiss() })
+                    }
             })
     }
 
-    private func secondaryColumn(subGroup: ProxyGroup, showsBackButton: Bool) -> some View {
+    private func secondaryColumn(target: NestedProxyGroupResolver.Target, showsBackButton: Bool,
+                                 dismiss: @escaping () -> Void) -> some View {
+        let subGroup = target.group
+        let allowsMemberSelection = target.memberInteraction == .select
         let nodes = self.sortGroupNodesByLatency ? self.sortedNodes(subGroup) : self.defaultNodes(subGroup)
         let folded = self.appViewModel.foldedNodes(in: subGroup)
         let subTesting = self.proxyStore.groupLatencyLoading.contains(subGroup.name)
         let subIconURL = self.iconURLForGroup(subGroup)
+        let hidden = self.appViewModel.hiddenNodes(inProxyGroup: subGroup.name)
+        let disabled = self.appViewModel.configuredDisabledNodes(inProxyGroup: subGroup.name)
         return ProxyGroupPopoverBody(
             nodes: nodes,
             folded: folded,
@@ -1144,6 +1256,9 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
             timedOut: self.proxyStore.timedOutNodes,
             delayForNode: { self.appViewModel.delayValue(group: subGroup.name, node: $0) },
             language: self.language,
+            hiddenNodes: hidden,
+            disabledNodes: disabled,
+            onReenable: { self.openReenable(node: $0, group: subGroup.name, dismiss: dismiss) },
             header: {
                 if showsBackButton {
                     Button {
@@ -1179,10 +1294,17 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
                         }
                     }
                 }
+                if !allowsMemberSelection {
+                    SheetNote(text: self.tr("ui.nodes.fallback_read_only"))
+                        .padding(.horizontal, T.space4).padding(.bottom, T.space6)
+                }
             },
             row: { node in
                 let samples = self.appViewModel.delaySamples(group: subGroup.name, node: node)
                 let summary = self.appViewModel.resolvedProxySelectionSummary(for: node)
+                let select: (() -> Void)? = allowsMemberSelection ? {
+                    Task { await self.appViewModel.switchProxy(group: subGroup.name, target: node) }
+                } : nil
                 ProxyGroupPopoverNodeItem(
                     title: node,
                     typeText: self.proxyStore.proxyNodeTypes[node].trimmedNonEmpty,
@@ -1196,10 +1318,13 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
                     isTesting: self.appViewModel.isProxyLatencyTesting(group: subGroup.name, node: node),
                     selected: node == subGroup.now,
                     testLatencyLabel: self.tr("ui.action.test_latency"),
+                    hiddenInGroup: hidden.contains(node),
                     onTestLatency: { await self.appViewModel.refreshProxyLatency(group: subGroup.name, node: node) },
-                    action: {
-                        Task { await self.appViewModel.switchProxy(group: subGroup.name, target: node) }
-                    })
+                    action: select)
+                    .nativeContextMenu {
+                        CompactMenuItem.groupNodeActions(node: node, group: subGroup.name, model: self.appViewModel,
+                                                         beforeEditing: { dismiss() })
+                    }
             })
             .id(subGroup.name)
             .onHover { hovering in
@@ -1208,6 +1333,14 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
                     self.hoverIntent.cancel()
                 }
             }
+    }
+
+    private func openReenable(node: String, group: String, dismiss: () -> Void) {
+        guard let scope = self.appViewModel.proxyGroupOrderScope else { return }
+        let change = NativeGroupNodeChange(group: group, node: node, disabled: false)
+        guard self.appViewModel.proxyGroupNodeChangeProblem(change, scope: scope) == nil else { return }
+        dismiss()
+        self.appViewModel.openProxyGroupNodeEdit(change, scope: scope)
     }
 
     private func groupHeader<Trailing: View>(
@@ -1251,8 +1384,8 @@ private struct ProxyGroupInlinePopoverRow<Anchor: View>: TranslatingView {
         }
     }
 
-    private func handlePrimaryRowHover(node: String, isNestedSelector: Bool, hovering: Bool) {
-        self.hoverIntent.update(node: node, nested: isNestedSelector, hovering: hovering,
+    private func handlePrimaryRowHover(node: String, isExpandableGroup: Bool, hovering: Bool) {
+        self.hoverIntent.update(node: node, nested: isExpandableGroup, hovering: hovering,
                                 expanded: self.expandedSubgroupName) { next in
             guard next != nil || !self.isHoveringSecondaryColumn else { return }
             self.expandedSubgroupName = next

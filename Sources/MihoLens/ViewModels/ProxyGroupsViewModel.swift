@@ -16,7 +16,12 @@ final class ProxyGroupsViewModel: ObservableObject {
         self.currentTab = tab
     }
 
-    func updateFilteredProxyGroups(from groups: [ProxyGroup], hideHiddenGroups: Bool, currentMode: CoreMode) {
+    func updateFilteredProxyGroups(
+        from groups: [ProxyGroup],
+        hideHiddenGroups: Bool,
+        currentMode: CoreMode,
+        displayOrder: [String] = [])
+    {
         var next = Sections()
         for group in groups where !hideHiddenGroups || group.hidden != true {
             if currentMode != .global, group.name.caseInsensitiveCompare("GLOBAL") == .orderedSame { continue }
@@ -26,6 +31,7 @@ final class ProxyGroupsViewModel: ObservableObject {
                 next.groups.append(group)
             }
         }
+        next.groups = ProxyGroupDisplayOrdering.applying(displayOrder, to: next.groups)
         if next != sections { sections = next }
     }
 }

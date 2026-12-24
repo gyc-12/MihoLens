@@ -115,6 +115,10 @@ final class AppViewModel: ObservableObject {
     @Published var isNativeDNSSaving = false
     @Published var proxyProviderEditorContext: ProxyProviderEditorContext?
     @Published var groupEditorContext: GroupEditorContext?
+    @Published var proxyGroupOrderEditorContext: ProxyGroupOrderEditorContext?
+    @Published var proxyGroupOrderRevision = 0
+    @Published var proxyGroupNodeEditContext: ProxyGroupNodeEditContext?
+    @Published var proxyGroupNodeVisibilityRevision = 0
     @Published var networkCheckContext: NetworkCheckContext?
     @Published var customHealthcheckURL: String = ""
     @Published var appliedProviderConfig: AppliedProviderConfig?
@@ -309,6 +313,8 @@ final class AppViewModel: ObservableObject {
             || self.applicationRuleEditorContext != nil
             || self.proxyProviderEditorContext != nil
             || self.groupEditorContext != nil
+            || self.proxyGroupOrderEditorContext != nil
+            || self.proxyGroupNodeEditContext != nil
             || self.nativeRuleEditorContext != nil
             || self.ruleLibraryContext != nil
             || self.domainRouteContext != nil

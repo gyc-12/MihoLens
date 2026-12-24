@@ -14,6 +14,9 @@ struct AppliedProviderConfig {
     let url: URL
     let data: Data
     let status: CoreLifecycleStatus
+    // Display-only changes stay authoritative over the API until the next normal config load.
+    var groupVisibilityOverrides: [String: Bool] = [:]
+    var needsVisibilityRestore = false
 }
 
 struct GroupEditorContext: Identifiable {
@@ -43,9 +46,24 @@ extension AppViewModel {
 
     func canonicalProviderPath(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
 
-    func rememberAppliedProviderConfig(url: URL, data: Data?) {
+    func rememberAppliedProviderConfig(url: URL, data: Data?, resumingCore: Bool = false) {
         self.appliedProviderConfig = data.map {
-            AppliedProviderConfig(url: self.canonicalProviderPath(url), data: $0, status: self.processManager.status)
+            AppliedProviderConfig(url: self.canonicalProviderPath(url), data: $0, status: self.processManager.status,
+                                  needsVisibilityRestore: resumingCore)
+        }
+        if resumingCore { self.restoreGroupVisibilityIfNeeded() }
+    }
+
+    func restoreGroupVisibilityIfNeeded() {
+        guard var applied = self.appliedProviderConfig, applied.needsVisibilityRestore,
+              self.nativeProvidersMatchRunningConfig, let document = self.nativeProxyProviderDocument else { return }
+        applied.needsVisibilityRestore = false
+        for group in document.groups { applied.groupVisibilityOverrides[group.name] = group.hidden }
+        self.appliedProviderConfig = applied
+        // The controller may have answered before the asynchronous YAML snapshot was ready.
+        self.proxyGroups = self.proxyGroups.map { group in
+            guard let hidden = applied.groupVisibilityOverrides[group.name] else { return group }
+            return group.replacingHidden(hidden)
         }
     }
 
@@ -53,7 +71,21 @@ extension AppViewModel {
         guard let baseline = self.appliedProviderConfig, self.processManager.isRunning,
               baseline.status == self.processManager.status, self.canonicalProviderPath(edit.configURL) == baseline.url,
               baseline.data == edit.originalConfig else { return }
-        self.rememberAppliedProviderConfig(url: edit.configURL, data: edit.updatedData)
+        self.advanceAppliedProviderConfig(data: edit.updatedData)
+    }
+
+    private func advanceAppliedProviderConfig(data: Data, visibility: (name: String, hidden: Bool)? = nil) {
+        guard let baseline = self.appliedProviderConfig else { return }
+        var overrides = baseline.groupVisibilityOverrides
+        if let visibility { overrides[visibility.name] = visibility.hidden }
+        self.appliedProviderConfig = AppliedProviderConfig(url: baseline.url, data: data, status: baseline.status,
+                                                          groupVisibilityOverrides: overrides,
+                                                          needsVisibilityRestore: baseline.needsVisibilityRestore)
+        if let visibility {
+            self.proxyGroups = self.proxyGroups.map { group in
+                group.name == visibility.name ? group.replacingHidden(visibility.hidden) : group
+            }
+        }
     }
 
     func refreshNativeProxyProviderDocument() {
@@ -90,9 +122,41 @@ extension AppViewModel {
             isSubscription: remoteConfigSubscriptions[document.configURL.lastPathComponent] != nil)
     }
 
+    func canEditNativeProxyGroup(_ name: String) -> Bool {
+        self.canStartProxyProviderEdit && self.nativeProvidersMatchRunningConfig
+            && self.nativeProxyProviderDocument?.groups.contains(where: { $0.name == name }) == true
+    }
+
+    func setNativeProxyGroupHidden(_ name: String, hidden: Bool) async {
+        self.nativeProxyProviderNotice = nil
+        self.nativeProxyProviderError = nil
+        guard self.canEditNativeProxyGroup(name), let document = self.nativeProxyProviderDocument else {
+            self.nativeProxyProviderError = self.proxyProviderErrorText(QuickRuleError.contextChanged)
+            return
+        }
+        do {
+            _ = try await self.saveProxyProvider(.setGroupHidden(name: name, hidden: hidden), document: document, fallback: nil)
+            self.nativeProxyProviderNotice = self.tr(hidden ? "ui.groups.hidden_saved" : "ui.groups.unhidden_saved", name)
+        } catch {
+            self.nativeProxyProviderError = self.proxyProviderErrorText(error)
+        }
+    }
+
     func saveProxyProvider(_ action: NativeProxyProviderAction, document: NativeProxyProviderDocument,
                            fallback: NativeProxyProviderService.Fallback?) async throws -> Bool {
         guard self.canStartProxyProviderEdit, self.isSelectedRoutingConfig(document.configURL) else { throw QuickRuleError.contextChanged }
+        let visibility: (name: String, hidden: Bool)?
+        if case let .setGroupHidden(name, hidden) = action { visibility = (name, hidden) }
+        else { visibility = nil }
+        let nodeChange: NativeGroupNodeChange?
+        if case let .setGroupNodeDisabled(change) = action {
+            nodeChange = change
+            guard self.canEditNativeProxyGroup(change.group) else { throw QuickRuleError.contextChanged }
+            try change.validateBefore(self.proxyStore.proxyGroups.first(where: { $0.name == change.group }))
+        } else { nodeChange = nil }
+        let emptyFallback = nodeChange.flatMap { change in
+            document.groups.first(where: { $0.name == change.group })?.emptyFallback
+        }
         self.lifecycle.writer = .providers  // Existing config/lifecycle write lock shared with native rule edits.
         self.isProxyProviderSaving = true
         self.proxyProviderPresentationGeneration &+= 1
@@ -103,7 +167,7 @@ extension AppViewModel {
             self.isProxyProviderSaving = false
             self.lifecycle.writer = nil
             self.refreshNativeRuleDocument()
-            if self.processManager.isRunning, !self.isRemoteTarget {
+            if visibility == nil, self.processManager.isRunning, !self.isRemoteTarget {
                 Task { await self.refreshProxyGroups() }
             }
         }
@@ -123,6 +187,7 @@ extension AppViewModel {
             throw QuickRuleError.contextChanged
         }
         let shouldApply = activeFile && candidate.changesRuntime
+        if nodeChange != nil, !shouldApply { throw QuickRuleError.contextChanged }
         let needsProbe = candidate.probeProvider != nil || (candidate.changesRuntime && !candidate.affectedGroups.isEmpty)
         let localHome = MihomoProcessManager.resolveWorkingDirectoryURL(configPath: document.configURL.path)
         var inspected: ProxyProviderProbeResult?
@@ -134,7 +199,7 @@ extension AppViewModel {
                     group.now.map { (group.name, $0) }
                 })
                 : [:]
-            do { inspected = try await probe.inspect(candidate, selectedNodes: selectedNodes) }
+            do { inspected = try await probe.inspect(candidate, selectedNodes: selectedNodes, cachedSubscriptionsOnly: nodeChange != nil) }
             catch is CancellationError { throw CancellationError() }
             catch SubscriptionProbeError.newSourceFailed {
                 guard let (retry, route) = action.retryRoute(in: document) else { throw NativeProxyProviderError.sourceFailed }
@@ -143,7 +208,7 @@ extension AppViewModel {
                 effectiveAction = retry
                 retryRoute = route
                 candidate = try service.prepare(retry, in: document, fallback: fallback, cacheID: cacheID)
-                do { inspected = try await probe.inspect(candidate, selectedNodes: selectedNodes) }
+                do { inspected = try await probe.inspect(candidate, selectedNodes: selectedNodes, cachedSubscriptionsOnly: nodeChange != nil) }
                 catch is CancellationError { throw CancellationError() }
                 catch { throw NativeProxyProviderError.retryFailed(route) }
             }
@@ -151,7 +216,10 @@ extension AppViewModel {
             var empty = Self.emptyAffectedGroups(candidate, in: inspected?.groups ?? [:])
             if case .group = action, !empty.isEmpty { throw NativeProxyProviderError.emptyGroups(empty.sorted()) }
             if case .configureGroup = action, !empty.isEmpty { throw NativeProxyProviderError.emptyGroups(empty.sorted()) }
-            if !empty.isEmpty {
+            if nodeChange?.disabled == true, !empty.isEmpty { throw NativeProxyProviderError.emptyGroups(empty.sorted()) }
+            // Re-enabling a vanished node can leave an existing empty group unchanged.
+            // Its exact membership is verified below, without a second subscription probe.
+            if !empty.isEmpty, nodeChange == nil {
                 // Leave groups already falling back before this edit alone.
                 let before: [String: ProxyGroup]
                 if shouldApply, let response: ProxyGroupsResponse = try? await self.clientOrThrow().request(.proxies) {
@@ -165,7 +233,7 @@ extension AppViewModel {
                 }
                 empty.subtract(Self.emptyAffectedGroups(candidate, in: before))
             }
-            if !empty.isEmpty {
+            if !empty.isEmpty, nodeChange == nil {
                 guard let fallback else { throw NativeProxyProviderError.emptyGroups(empty.sorted()) }
                 candidate = try service.prepare(effectiveAction, in: document, fallback: fallback, filteredEmptyGroups: empty, cacheID: cacheID)
             }
@@ -178,6 +246,7 @@ extension AppViewModel {
         var didAttemptReload = false
         var rollbackVerified = false
         var allowedEmptyGroups = Set<String>()
+        var groupsBeforeNodeChange: [String: ProxyGroup] = [:]
         if let inspected { allowedEmptyGroups = Self.emptyAffectedGroups(candidate, in: inspected.groups) }
         let editedProvider = try service.providerFields(service.expandedConfig(candidate.file.updatedData))
             .first(where: { $0.0 == candidate.probeProvider })
@@ -198,6 +267,11 @@ extension AppViewModel {
                               self.appliedProviderConfig?.data == document.data,
                               freshCache.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true
                         else { throw QuickRuleError.contextChanged }
+                        if let nodeChange {
+                            let before: ProxyGroupsResponse = try await client.request(.proxies)
+                            try nodeChange.verifyCandidates(before: before.proxies[nodeChange.group],
+                                                            after: inspected?.groups[nodeChange.group], emptyFallback: emptyFallback)
+                        }
                         let runtime: [String: JSONValue] = try await client.request(.getConfigs)
                         nextPayload = try transaction.reloadPayload(candidate.file.updatedData, runtime: runtime)
                         previousPayload = try transaction.reloadPayload(document.data, runtime: runtime)
@@ -206,6 +280,12 @@ extension AppViewModel {
                 didWrite: { self.acknowledgeQuickRuleConfigWrite(document.configURL) },
                 apply: {
                     guard let client else { return }
+                    if let nodeChange {
+                        let before: ProxyGroupsResponse = try await client.request(.proxies)
+                        try nodeChange.verifyCandidates(before: before.proxies[nodeChange.group],
+                                                        after: inspected?.groups[nodeChange.group], emptyFallback: emptyFallback)
+                        groupsBeforeNodeChange = before.proxies
+                    }
                     didAttemptReload = true
                     try await client.requestNoResponse(.putConfigs(force: false, path: "", payload: nextPayload))
                     async let response: ProviderSummary = client.request(.proxyProviders)
@@ -220,6 +300,14 @@ extension AppViewModel {
                         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard resolved.proxies[name]?.all == inspected?.groups[name]?.all
                         else { throw NativeProxyProviderError.reloadFailed }
+                    }
+                    if let nodeChange {
+                        try nodeChange.verifyCandidates(before: groupsBeforeNodeChange[nodeChange.group],
+                                                        after: resolved.proxies[nodeChange.group], emptyFallback: emptyFallback)
+                        guard resolved.proxies[nodeChange.group]?.all == inspected?.groups[nodeChange.group]?.all,
+                              document.groups.filter({ $0.name != nodeChange.group }).allSatisfy({
+                                  groupsBeforeNodeChange[$0.name]?.all == resolved.proxies[$0.name]?.all
+                              }) else { throw NativeProxyProviderError.reloadFailed }
                     }
                     guard self.processManager.status == status, Set(native.keys) == nextNames,
                           native.values.allSatisfy({ $0.proxies?.isEmpty == false }),
@@ -237,6 +325,7 @@ extension AppViewModel {
                     self.applyProxyGroupsResponse(resolved, proxyProviders: summary.providers)
                 },
                 restoreRuntime: {
+                    guard didAttemptReload else { return }
                     guard let client, self.processManager.status == status else { throw NativeProxyProviderError.reloadFailed }
                     try await client.requestNoResponse(.putConfigs(force: false, path: "", payload: previousPayload))
                     let restored: ProviderSummary = try await client.request(.proxyProviders)
@@ -255,7 +344,11 @@ extension AppViewModel {
             if error is CancellationError { throw error }
             throw didAttemptReload ? NativeProxyProviderError.reloadFailed : NativeProxyProviderError.invalidConfig
         }
-        if activeFile { self.rememberAppliedProviderConfig(url: document.configURL, data: candidate.file.updatedData) }
+        if shouldApply {
+            self.rememberAppliedProviderConfig(url: document.configURL, data: candidate.file.updatedData)
+        } else if activeFile {
+            self.advanceAppliedProviderConfig(data: candidate.file.updatedData, visibility: visibility)
+        }
         self.nativeProxyProviderNotice = self.tr(activeFile ? "ui.proxy_provider.saved" : "ui.native_rule.saved_file")
         if case .group = action, activeFile { self.nativeProxyProviderNotice = self.tr("ui.groups.saved") }
         if case .configureGroup = action, activeFile { self.nativeProxyProviderNotice = self.tr("ui.groups.saved") }
@@ -279,6 +372,9 @@ extension AppViewModel {
         case .groupCycle: return self.tr("ui.groups.cycle")
         case .invalidOptions: return self.tr("ui.subscription.invalid_options")
         case .invalidRegex: return self.tr("ui.groups.invalid_regex")
+        case .nodeCurrentlyInUse: return self.tr("ui.nodes.eligibility.in_use")
+        case .nodeLastCandidate: return self.tr("ui.nodes.eligibility.last_candidate")
+        case .nodeMembershipChanged: return self.tr("ui.nodes.eligibility.changed")
         case .retryFailed(let route): return self.tr("ui.subscription.retry_failed", route)
         case .groupReferences(let paths): return self.tr("ui.groups.references", paths.joined(separator: ", "))
         case .invalidName: return self.tr("ui.proxy_provider.error.name")

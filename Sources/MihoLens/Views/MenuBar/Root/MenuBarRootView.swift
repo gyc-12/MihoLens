@@ -102,6 +102,12 @@ struct MenuBarRootView: TranslatingView {
                 .environmentObject(self.appViewModel)
                 .environmentObject(self.proxyStore)
         }
+        .sheet(item: self.$appViewModel.proxyGroupOrderEditorContext) { context in
+            ProxyGroupOrderEditorView(context: context).environmentObject(self.appViewModel)
+        }
+        .sheet(item: self.$appViewModel.proxyGroupNodeEditContext) { context in
+            ProxyGroupNodeEligibilityView(context: context).environmentObject(self.appViewModel)
+        }
         .sheet(item: self.$appViewModel.networkCheckContext) { context in
             NetworkCheckSheet(context: context)
                 .environmentObject(self.appViewModel)
@@ -188,15 +194,20 @@ struct MenuBarRootView: TranslatingView {
                     cornerRadius: T.panelCornerRadius, style: .continuous))
     }
 
+    private func syncProxyGroupSections() {
+        self.rootViewModel.updateFilteredProxyGroups(
+            from: self.proxyStore.proxyGroups,
+            hideHiddenGroups: self.hideHiddenProxyGroups,
+            currentMode: self.appViewModel.currentMode,
+            displayOrder: self.appViewModel.preferredProxyGroupNames)
+    }
+
     var panelContent: some View {
         self.styledPanelContent
             .onAppear {
                 self.setCurrentTabWithoutAnimation(self.appViewModel.activeMenuTab)
                 self.appViewModel.setActiveMenuTab(self.rootViewModel.currentTab)
-                self.rootViewModel.updateFilteredProxyGroups(
-                    from: self.proxyStore.proxyGroups,
-                    hideHiddenGroups: self.hideHiddenProxyGroups,
-                    currentMode: self.appViewModel.currentMode)
+                self.syncProxyGroupSections()
                 publishPreferredPanelHeight()
             }
             .onChange(of: self.rootViewModel.currentTab) { tab in
@@ -214,24 +225,11 @@ struct MenuBarRootView: TranslatingView {
             .onChange(of: self.popoverLayoutModel.maxPanelHeight) { _ in
                 publishPreferredPanelHeight()
             }
-            .onChange(of: self.proxyStore.proxyGroups) { newGroups in
-                self.rootViewModel.updateFilteredProxyGroups(
-                    from: newGroups,
-                    hideHiddenGroups: self.hideHiddenProxyGroups,
-                    currentMode: self.appViewModel.currentMode)
-            }
-            .onChange(of: self.hideHiddenProxyGroups) { newValue in
-                self.rootViewModel.updateFilteredProxyGroups(
-                    from: self.proxyStore.proxyGroups,
-                    hideHiddenGroups: newValue,
-                    currentMode: self.appViewModel.currentMode)
-            }
-            .onChange(of: self.appViewModel.currentMode) { newMode in
-                self.rootViewModel.updateFilteredProxyGroups(
-                    from: self.proxyStore.proxyGroups,
-                    hideHiddenGroups: self.hideHiddenProxyGroups,
-                    currentMode: newMode)
-            }
+            .onChange(of: self.proxyStore.proxyGroups) { _ in self.syncProxyGroupSections() }
+            .onChange(of: self.hideHiddenProxyGroups) { _ in self.syncProxyGroupSections() }
+            .onChange(of: self.appViewModel.currentMode) { _ in self.syncProxyGroupSections() }
+            .onChange(of: self.appViewModel.proxyGroupOrderScope) { _ in self.syncProxyGroupSections() }
+            .onChange(of: self.appViewModel.proxyGroupOrderRevision) { _ in self.syncProxyGroupSections() }
     }
 
     @ViewBuilder

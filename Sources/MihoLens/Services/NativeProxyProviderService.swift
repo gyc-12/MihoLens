@@ -21,6 +21,9 @@ struct NativeProxyProviderGroup: Equatable, Identifiable {
     let members: [String]
     let filter: String?
     let excludeFilter: String?
+    let disabledNodes: Set<String>
+    let emptyFallback: String?
+    let hidden: Bool
     var id: String { name }
 }
 
@@ -63,6 +66,8 @@ enum NativeProxyProviderAction {
     case delete(name: String)
     case group(name: String, members: [String]?)
     case configureGroup(name: String, draft: NativeGroupDraft, create: Bool)
+    case setGroupHidden(name: String, hidden: Bool)
+    case setGroupNodeDisabled(NativeGroupNodeChange)
 }
 
 enum NativeProxyProviderError: Error, Equatable {
@@ -70,6 +75,7 @@ enum NativeProxyProviderError: Error, Equatable {
     case emptyGroups([String])
     case groupCycle, groupReferences([String])
     case invalidOptions, invalidRegex, retryFailed(String)
+    case nodeCurrentlyInUse, nodeLastCandidate, nodeMembershipChanged
 }
 
 struct NativeProxyProviderEdit {
@@ -118,6 +124,7 @@ struct NativeProxyProviderService {
         let entries = (active + inactive.filter { candidate in !active.contains(where: { $0.name == candidate.name }) }).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let groups = try parsed.groups.map { group in
             guard let name = group["name"]?.string else { throw NativeProxyProviderError.invalidConfig }
+            let exclusions = NativeGroupNodeExclusion(group["exclude-filter"]?.string)
             return NativeProxyProviderGroup(
                 name: name,
                 type: group["type"]?.string?.trimmedNonEmpty ?? "select",
@@ -126,7 +133,10 @@ struct NativeProxyProviderService {
                 use: try strings(lookup(parsed.layouts, name) ?? group["use"]),
                 members: try strings(group["proxies"]),
                 filter: group["filter"]?.string?.trimmedNonEmpty,
-                excludeFilter: group["exclude-filter"]?.string?.trimmedNonEmpty)
+                excludeFilter: exclusions.manual?.trimmedNonEmpty,
+                disabledNodes: exclusions.disabled,
+                emptyFallback: group["empty-fallback"]?.string?.trimmedNonEmpty,
+                hidden: self.flag(group["hidden"]))
         }
         let nodes = parsed.root["proxies"]?.array() ?? []
         var dialers: [String: String] = [:]
@@ -183,6 +193,10 @@ struct NativeProxyProviderService {
             return try prepareGroup(groupName, members: members, document: document, original: original)
         case let .configureGroup(groupName, draft, create):
             return try prepareConfigureGroup(groupName, draft: draft, create: create, document: document, original: original)
+        case let .setGroupHidden(groupName, hidden):
+            return try self.prepareGroupVisibility(groupName, hidden: hidden, document: document, original: original)
+        case let .setGroupNodeDisabled(change):
+            return try self.prepareGroupNodeExclusion(change, document: document, original: original)
         case let .add(rawName, url, interval, healthURL, bindings, options):
             name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             try validateProviderName(name)
@@ -509,6 +523,57 @@ struct NativeProxyProviderService {
             probeProvider: nil, freshSource: false, changesRuntime: data != document.data)
     }
 
+    private func prepareGroupVisibility(_ name: String, hidden: Bool, document: NativeProxyProviderDocument,
+                                        original: Parsed) throws -> NativeProxyProviderEdit {
+        var candidate = original
+        var groups = original.groups
+        guard let index = groups.firstIndex(where: { $0["name"]?.string == name }) else {
+            throw NativeProxyProviderError.conflict
+        }
+        let data: Data
+        if self.flag(groups[index]["hidden"]) == hidden {
+            data = document.data
+        } else {
+            groups[index]["hidden"] = Node(String(hidden), Tag(.bool))
+            candidate.root[Self.groupsKey] = Node(groups, .implicit, .block)
+            data = try self.render(original: original, candidate: candidate, provider: "")
+        }
+        return NativeProxyProviderEdit(
+            file: NativeRuleEdit(configURL: document.configURL, originalConfig: document.data,
+                                 targetURL: document.configURL.resolvingSymlinksInPath(),
+                                 originalData: document.data, updatedData: data, provider: nil),
+            document: try self.read(configURL: document.configURL, data: data),
+            affectedGroups: [], probeProvider: nil, freshSource: false, changesRuntime: false)
+    }
+
+    private func prepareGroupNodeExclusion(_ change: NativeGroupNodeChange, document: NativeProxyProviderDocument,
+                                           original: Parsed) throws -> NativeProxyProviderEdit {
+        var groups = original.groups
+        guard NativeGroupNodeExclusion.canExclude(change.node),
+              let index = groups.firstIndex(where: { $0["name"]?.string == change.group }),
+              let type = groups[index]["type"]?.string?.lowercased(), NativeGroupDraft.supportedTypes.contains(type),
+              groups[index]["empty-fallback"]?.string != change.node
+        else { throw NativeProxyProviderError.conflict }
+
+        var exclusions = NativeGroupNodeExclusion(groups[index]["exclude-filter"]?.string)
+        let updated: Bool = change.disabled ? exclusions.disabled.insert(change.node).inserted
+            : exclusions.disabled.remove(change.node) != nil
+        var data = document.data
+        if updated {
+            var candidate = original
+            // An empty string removes the filter semantically without rewriting the rest of the group.
+            groups[index]["exclude-filter"] = scalar(exclusions.nativeValue ?? "")
+            candidate.root[Self.groupsKey] = Node(groups, .implicit, .block)
+            data = try self.render(original: original, candidate: candidate, provider: "")
+        }
+        return NativeProxyProviderEdit(
+            file: NativeRuleEdit(configURL: document.configURL, originalConfig: document.data,
+                                 targetURL: document.configURL.resolvingSymlinksInPath(),
+                                 originalData: document.data, updatedData: data, provider: nil),
+            document: try self.read(configURL: document.configURL, data: data),
+            affectedGroups: [change.group], probeProvider: nil, freshSource: false, changesRuntime: updated)
+    }
+
     private func prepareConfigureGroup(_ rawName: String, draft: NativeGroupDraft, create: Bool,
                                        document: NativeProxyProviderDocument, original: Parsed) throws -> NativeProxyProviderEdit {
         var candidate = original
@@ -616,7 +681,9 @@ struct NativeProxyProviderService {
 
             if let normalizedFilter { group["filter"] = scalar(normalizedFilter) }
             else { remove("filter", from: &group) }
-            if let normalizedExclude { group["exclude-filter"] = scalar(normalizedExclude) }
+            var exclusions = NativeGroupNodeExclusion(groups[index]["exclude-filter"]?.string)
+            exclusions.manual = normalizedExclude
+            if let value = exclusions.nativeValue { group["exclude-filter"] = scalar(value) }
             else { remove("exclude-filter", from: &group) }
 
             if needsProbeURL {
@@ -761,7 +828,7 @@ struct NativeProxyProviderService {
                     guard body[first.line - 1].hasPrefix(indentation + "- ") else { canPatch = false; break }
                     // Patch individual group fields when they occupy separate block lines.
                     let affected = ["type", "use", "proxies", "empty-fallback", "include-all", "include-all-providers",
-                                    "filter", "exclude-filter", "url", "interval"]
+                                    "filter", "exclude-filter", "url", "interval", "hidden"]
                         .filter { original.groups[index][$0] != changed[$0] }
                     let end = trimmedEnd(body, start: first.line - 1, end: next)
                     var updatedFields: [(Range<Int>, [String])] = []

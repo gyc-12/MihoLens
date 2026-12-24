@@ -415,6 +415,9 @@ extension AppViewModel {
                 ? snapshot.providers : nil
         }
         let providerLookup = proxyProviders ?? cachedMetadata ?? self.proxyProvidersDetail
+        let visibilityOverrides = !self.isRemoteTarget && self.processManager.isRunning
+            && self.appliedProviderConfig?.status == self.processManager.status
+            ? self.appliedProviderConfig?.groupVisibilityOverrides ?? [:] : [:]
         if let proxyProviders { self.publishRuntimeProxyProviders(proxyProviders) }
         let proxiesWithHealthcheckConfig = response.proxies.values.map { proxy in
             let provider = providerLookup[proxy.name]
@@ -426,11 +429,12 @@ extension AppViewModel {
                 name: proxy.name,
                 type: proxy.type,
                 now: proxy.now,
+                fixed: proxy.fixed,
                 all: proxy.all,
                 testUrl: resolvedTestURL,
                 timeout: resolvedTimeout,
                 icon: proxy.icon,
-                hidden: proxy.hidden,
+                hidden: visibilityOverrides[proxy.name] ?? proxy.hidden,
                 dialerProxy: proxy.dialerProxy,
                 latencyHistory: proxy.latencyHistory,
                 interval: proxy.interval, lazy: proxy.lazy)

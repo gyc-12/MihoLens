@@ -8,6 +8,169 @@ import Testing
 @MainActor
 struct NativePanelVisualTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderGroupRegionPresetsForVisualReview() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        let directory = root.appendingPathComponent("group-region-presets")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        try self.populate(environment)
+        let model = environment.model
+        model.openNewGroupEditor()
+        let context = try #require(model.groupEditorContext)
+        #expect(context.group == nil)
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+                let suffix = "\(language.rawValue)-\(appearance).png"
+                try self.render(NativeGroupEditorView(context: context), model: model,
+                                size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight),
+                                scheme: scheme, path: directory.appendingPathComponent("new-group-\(suffix)"))
+                let picker = NativeGroupRegionPicker(selection: .constant([.hongKong, .singapore]), originalPattern: "(?i)priority",
+                                                     onCancel: {}, onApply: { _ in })
+                try self.render(picker, model: model, size: CGSize(width: 328, height: 328), scheme: scheme,
+                                path: directory.appendingPathComponent("picker-\(suffix)"))
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderProxyGroupOrderForVisualReview() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        let directory = root.appendingPathComponent("proxy-group-order")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        model.controller = "127.0.0.1:1"
+        let original = try Data(contentsOf: environment.config)
+        model.rememberAppliedProviderConfig(url: environment.config, data: original)
+        model.proxyGroups = [
+            ProxyGroup(name: "PROXY", type: "Selector", now: "JP", all: ["JP", "AI", "HK"]),
+            ProxyGroup(name: "AI", type: "Selector", now: "AI-799-US", all: ["AI-799-US", "JP"]),
+            ProxyGroup(name: "Google", type: "Selector", now: "AI", all: ["AI", "HK"]),
+            ProxyGroup(name: "低倍率", type: "Selector", now: "DIRECT", all: ["DIRECT"], hidden: true),
+            ProxyGroup(name: "JP", type: "URLTest", now: "JP01", all: ["JP01"]),
+            ProxyGroup(name: "Long international route with a long group name for truncation", now: "DIRECT", all: ["DIRECT"]),
+        ]
+        guard case let .action(action) = CompactMenuItem.proxyGroupDisplayOrder(model: model) else {
+            Issue.record("Expected the real proxy group menu action")
+            return
+        }
+        action.handler()
+        let initial = try #require(model.proxyGroupOrderEditorContext)
+        #expect(model.saveProxyGroupOrder(["AI", "JP", "PROXY", "Google", "低倍率",
+                                           "Long international route with a long group name for truncation"], context: initial))
+        action.handler()
+        let context = try #require(model.proxyGroupOrderEditorContext)
+        model.proxyGroupOrderEditorContext = nil
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            let suffix = "\(language.rawValue).png"
+            try self.render(ProxyGroupOrderEditorView(context: context), model: model,
+                            size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.height),
+                            scheme: .light, path: directory.appendingPathComponent("editor-\(suffix)"))
+            let layout = PopoverLayoutModel(maxPanelHeight: 640, preferredPanelHeight: 640)
+            try self.render(MenuBarRootView(), model: model, size: CGSize(width: MenuBarLayoutTokens.panelWidth, height: 640),
+                            scheme: .light, layout: layout, path: directory.appendingPathComponent("panel-\(suffix)"))
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderGroupNodeEligibilityForVisualReview() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        let directory = root.appendingPathComponent("group-node-eligibility")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        let document = try #require(model.nativeProxyProviderDocument)
+        let scope = ProxyGroupOrderScope.localProfile(environment.config)
+        let context = ProxyGroupNodeEditContext(scope: scope, document: document,
+            change: .init(group: "AI-799-US", node: "799-US-F02", disabled: true), isSubscription: true)
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            let name = language.rawValue
+            try self.render(ProxyGroupNodeEligibilityView(context: context), model: model,
+                            size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.height),
+                            scheme: .light, path: directory.appendingPathComponent("confirmation-\(name).png"))
+            let popup = AttachedPopoverSurface(width: 320, maxHeight: 330, embedsScrollView: false) {
+                ProxyGroupPopoverBody(nodes: ["799-US-auto", "799-US-F01", "799-US-T1"], folded: [],
+                    selectedNode: "799-US-auto", typeForNode: { _ in "Vless" }, timedOut: [],
+                    delayForNode: { _ in 435 }, language: language,
+                    hiddenNodes: ["799-US-F01"], disabledNodes: ["799-US-F02"], onReenable: { _ in })
+                {
+                    AppSectionHeader("AI-799-US", count: "3").padding(.bottom, 6)
+                } row: { node in
+                    ProxyGroupPopoverNodeItem(title: node, typeText: "Vless", delayText: "435ms",
+                        delaySamples: [435], latestSample: nil, language: language, isTesting: false,
+                        selected: node == "799-US-auto", testLatencyLabel: "Latency", onTestLatency: {}, action: {})
+                }
+            }
+            try self.render(popup, model: model, size: CGSize(width: 320, height: 330),
+                            scheme: .light, path: directory.appendingPathComponent("popover-\(name).png"))
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderFallbackDisclosureForVisualReview() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        let directory = root.appendingPathComponent("fallback-disclosure")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment()
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        model.controller = "127.0.0.1:1"
+        let fallback = ProxyGroup(name: "AI-799-US", type: "Fallback", now: "799-US-slow", all: ["799-US-slow", "799-US-T1"])
+        let longName = "AI-799-US · International long-name fallback · 备用路线"
+        let narrow = ProxyGroup(name: longName, type: "Fallback", now: "799-US-slow", all: fallback.all)
+        let groups = [fallback, narrow]
+        let target = try #require(NestedProxyGroupResolver.resolve(named: fallback.name, in: groups, ancestors: ["AI"]))
+        #expect(target.memberInteraction == .inspect)
+        for (label, width, expanded) in [("normal", 320.0, false), ("narrow", 248.0, false), ("open", 248.0, true)] {
+            try self.render(self.fallbackDisclosureMenu(groups: groups, target: target, width: width, expanded: expanded),
+                            model: model, size: CGSize(width: width, height: 190), scheme: .light,
+                            path: directory.appendingPathComponent("\(label).png"))
+        }
+    }
+
+    private func fallbackDisclosureMenu(
+        groups: [ProxyGroup], target: NestedProxyGroupResolver.Target, width: CGFloat, expanded: Bool) -> some View
+    {
+        let language = AppLanguage.allCases.first(where: { $0.rawValue == "zh-Hans" }) ?? .en
+        let layout: AttachedCascadeLayout = expanded ? .drillDown(width: width) : .single(width: width)
+        return AttachedPopoverSurface(width: width, maxHeight: 190, embedsScrollView: false) {
+            ProxyCascadeColumns(layout: layout) {
+                ProxyGroupPopoverBody(nodes: groups.map(\.name), folded: [], selectedNode: target.group.name,
+                    typeForNode: { _ in "Fallback" }, timedOut: [], delayForNode: { _ in 503 }, language: language)
+                {
+                    AppSectionHeader("AI", count: "\(groups.count)").padding(.bottom, 6)
+                } row: { name in
+                    let expandable = NestedProxyGroupResolver.resolve(named: name, in: groups, ancestors: ["AI"])
+                    ProxyGroupPopoverNodeItem(title: name, typeText: "Fallback", resolvedSelectionText: target.group.now,
+                        dialerProxy: name == target.group.name ? nil : "Very Long Relay Dialer Name",
+                        delayText: "503ms", delaySamples: [503], latestSample: nil,
+                        language: language, isTesting: false, selected: name == target.group.name, testLatencyLabel: "测速",
+                        expandSubgroupDirection: expandable == nil ? nil : .right,
+                        expandSubgroupLabel: expandable.map { "展开 \($0.group.name)" },
+                        onToggleSubgroup: expandable.map { _ in {} }, onTestLatency: {}, action: {})
+                }
+            } secondary: { _ in
+                ProxyGroupPopoverBody(nodes: target.group.all, folded: [], selectedNode: target.group.now,
+                    typeForNode: { _ in "Trojan" }, timedOut: [], delayForNode: { _ in 503 }, language: language)
+                {
+                    AppSectionHeader(target.group.name).padding(.bottom, 4)
+                    SheetNote(text: L10n.t("ui.nodes.fallback_read_only", language: language)).padding(.bottom, 6)
+                } row: { node in
+                    ProxyGroupPopoverNodeItem(title: node, typeText: "Trojan", delayText: "503ms",
+                        delaySamples: [503], latestSample: nil, language: language, isTesting: false,
+                        selected: node == target.group.now, testLatencyLabel: "测速", onTestLatency: {}, action: nil)
+                }
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
     func renderTrafficStatisticsForVisualReview() async throws {
         let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
         let directory = root.appendingPathComponent("traffic-statistics")
