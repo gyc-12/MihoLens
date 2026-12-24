@@ -13,6 +13,8 @@ struct ProxyGroup: Decodable, Equatable {
     let type: String?
     let now: String?
     let fixed: String?
+    let reportsFixed: Bool
+    var isAutomaticGroup: Bool { ["urltest", "url-test", "fallback"].contains(type?.lowercased() ?? "") }
     let all: [String]
     let testUrl: String?
     let timeout: Int?
@@ -29,6 +31,7 @@ struct ProxyGroup: Decodable, Equatable {
         type: String? = nil,
         now: String? = nil,
         fixed: String? = nil,
+        reportsFixed: Bool = false,
         all: [String],
         testUrl: String? = nil,
         timeout: Int? = nil,
@@ -44,6 +47,7 @@ struct ProxyGroup: Decodable, Equatable {
         self.type = type
         self.now = now
         self.fixed = fixed.trimmedNonEmpty
+        self.reportsFixed = reportsFixed || fixed != nil
         self.all = all
         self.testUrl = testUrl.trimmedNonEmpty
         self.timeout = timeout.positiveOrNil
@@ -56,7 +60,7 @@ struct ProxyGroup: Decodable, Equatable {
     }
 
     func replacingHidden(_ hidden: Bool) -> Self {
-        Self(name: self.name, type: self.type, now: self.now, fixed: self.fixed, all: self.all, testUrl: self.testUrl,
+        Self(name: self.name, type: self.type, now: self.now, fixed: self.fixed, reportsFixed: self.reportsFixed, all: self.all, testUrl: self.testUrl,
              timeout: self.timeout, icon: self.icon, hidden: hidden, dialerProxy: self.dialerProxy,
              latencyHistory: self.latencyHistory, interval: self.interval, lazy: self.lazy)
     }
@@ -81,7 +85,9 @@ struct ProxyGroup: Decodable, Equatable {
         self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Unknown"
         self.type = try container.decodeIfPresent(String.self, forKey: .type)
         self.now = try container.decodeIfPresent(String.self, forKey: .now)
-        self.fixed = try container.decodeIfPresent(String.self, forKey: .fixed).trimmedNonEmpty
+        let fixed = try container.decodeIfPresent(String.self, forKey: .fixed)
+        self.fixed = fixed.trimmedNonEmpty
+        self.reportsFixed = fixed != nil
         self.all = try container.decodeIfPresent([String].self, forKey: .all) ?? []
         self.testUrl = try container.decodeIfPresent(String.self, forKey: .testUrl).trimmedNonEmpty
         self.timeout = container.decodeFlexibleInt(forKey: .timeout).positiveOrNil

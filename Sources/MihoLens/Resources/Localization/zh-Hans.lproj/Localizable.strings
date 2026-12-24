@@ -1166,3 +1166,9 @@
 "ui.domain_route.error.proxy_unavailable" = "核心未开启可用的混合或 HTTP 代理端口，无法发起分流探测。";
 "ui.domain_route.error.proxy_auth" = "核心代理端口要求身份验证，无法直接探测。";
 "ui.domain_route.error.timeout" = "探测超时，未收到核心的分流日志，请确认核心正常响应后重试。";
+
+"ui.selection.fixed" = "已固定 %@";
+"ui.selection.restore" = "恢复自动选择";
+"ui.selection.auto" = "自动选择";
+"ui.selection.unknown" = "固定状态未知";
+"ui.selection.unconfirmed" = "未能确认选择已生效，请刷新查看。";

@@ -170,30 +170,61 @@ extension AppViewModel {
     }
 
     func switchProxy(group: String, target: String) async {
-        guard !self.isQuickRuleSaving else { return }
-        let previousNow = self.proxyGroups.first { $0.name == group }?.now
-        let session = self.connectionsStore.sessionID
-        await runNoResponseAction(tr("log.action_name.switch_proxy", group, target)) {
+        _ = await changeSelection(group: group, target: target)
+    }
+
+    func restoreAutomaticSelection(group: String) async -> Bool {
+        guard let current = proxyGroups.first(where: { $0.name == group }),
+              current.isAutomaticGroup, current.fixed != nil else { return false }
+        return await changeSelection(group: group, target: nil)
+    }
+
+    private func changeSelection(group: String, target: String?) async -> Bool {
+        let controller = controllerSessionID
+        guard !isQuickRuleSaving, !isProxyProviderSaving, pendingSelections[group] != controller else { return false }
+        pendingSelections[group] = controller
+        defer { if pendingSelections[group] == controller { pendingSelections[group] = nil } }
+        let generation = proxyProviderPresentationGeneration
+        let previous = proxyGroups.first { $0.name == group }?.now
+        let session = connectionsStore.sessionID
+        func current() -> Bool {
+            isCurrentControllerSession(controller) && connectionsStore.sessionID == session &&
+                generation == proxyProviderPresentationGeneration && !Task.isCancelled
+        }
+        let title = target.map { tr("log.action_name.switch_proxy", group, $0) } ?? tr("ui.selection.restore")
+        return await runNoResponseAction(title) {
             let client = try self.clientOrThrow()
-            try await client.requestNoResponse(.switchProxy(name: group, target: target))
-            guard self.connectionsStore.sessionID == session else { return }
-            if self.autoCloseConnectionsOnSwitch, previousNow != target {
-                await self.closeConnectionsAfterSwitch(group: group, client: client, session: session)
+            // Only connections that predate the change can be eligible for cleanup.
+            var ids: [String] = []
+            if self.autoCloseConnectionsOnSwitch, previous != nil, previous != target {
+                let active: [ConnectionSummary]
+                if self.connectionsStore.hasLiveSnapshot, !self.connectionsStore.connections.isEmpty {
+                    active = self.connectionsStore.connections
+                } else {
+                    let snapshot: ConnectionsSnapshot? = try? await client.request(.getConnections)
+                    active = snapshot?.connections ?? []
+                }
+                ids = ConnectionScope.group(group).matchingIDs(in: active)
             }
-            guard self.connectionsStore.sessionID == session else { return }
-            await self.refreshProxyGroups()
+            guard current() else { throw QuickRuleError.contextChanged }
+            let endpoint: Endpoint = target.map { .switchProxy(name: group, target: $0) } ?? .unfixProxy(name: group)
+            try await client.requestNoResponse(endpoint)
+            guard current() else { throw QuickRuleError.contextChanged }
+            let response: ProxyGroupsResponse = try await client.request(.proxies)
+            guard current() else { throw QuickRuleError.contextChanged }
+            self.applyProxyGroupsResponse(response, proxyProviders: nil)
+            guard let updated = response.proxies[group], let now = updated.now.trimmedNonEmpty,
+                  target.map({ $0 == now }) ?? (updated.isAutomaticGroup && updated.reportsFixed && updated.fixed == nil)
+            else { throw SelectionUnconfirmed(message: self.tr("ui.selection.unconfirmed")) }
+            if self.autoCloseConnectionsOnSwitch, previous != now, !ids.isEmpty {
+                _ = await self.closeConnections(ids, client: client, session: session)
+            }
         }
     }
 
-    private func closeConnectionsAfterSwitch(group: String, client: MihomoAPIService, session: UUID) async {
-        let active: [ConnectionSummary]
-        if self.connectionsStore.hasLiveSnapshot, !self.connectionsStore.connections.isEmpty {
-            active = self.connectionsStore.connections
-        } else {
-            guard let snapshot: ConnectionsSnapshot = try? await client.request(.getConnections) else { return }
-            active = snapshot.connections
-        }
-        await self.closeConnections(ConnectionScope.group(group).matchingIDs(in: active), client: client, session: session)
+    private struct SelectionUnconfirmed: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
     }
 
     func refreshGroupLatency(_ group: ProxyGroup, syncHistory: Bool = true, expectedGeneration: Int? = nil) async {

@@ -1166,3 +1166,9 @@
 "ui.domain_route.error.proxy_unavailable" = "No usable mixed or HTTP proxy port is enabled on the core.";
 "ui.domain_route.error.proxy_auth" = "The core proxy port requires authentication.";
 "ui.domain_route.error.timeout" = "Timed out waiting for the core routing log. Check the core and retry.";
+
+"ui.selection.fixed" = "Pinned to %@";
+"ui.selection.restore" = "Restore automatic selection";
+"ui.selection.auto" = "Automatic selection";
+"ui.selection.unknown" = "Pin status unavailable";
+"ui.selection.unconfirmed" = "Selection not confirmed. Refresh to check.";
