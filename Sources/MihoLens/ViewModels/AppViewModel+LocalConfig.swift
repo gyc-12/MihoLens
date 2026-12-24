@@ -120,6 +120,7 @@ extension AppViewModel {
             }
             let message: String = switch imported.result {
             case .unchanged: tr("app.config.import.unchanged", imported.name)
+            case let .copied(copy): tr("log.config.saved", copy)
             case .applied: tr("log.config.applied", imported.name)
             case .saved: tr("log.config.saved", imported.name)
             }
@@ -179,7 +180,7 @@ extension AppViewModel {
         return (destination, result)
     }
 
-    private func availableCopyName(for url: URL) throws -> String {
+    func availableCopyName(for url: URL) throws -> String {
         let directory = url.deletingLastPathComponent()
         let stem = url.deletingPathExtension().lastPathComponent
         for number in 2...10000 {

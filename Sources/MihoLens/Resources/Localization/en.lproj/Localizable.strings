@@ -1166,3 +1166,40 @@
 "ui.domain_route.error.proxy_unavailable" = "No usable mixed or HTTP proxy port is enabled on the core.";
 "ui.domain_route.error.proxy_auth" = "The core proxy port requires authentication.";
 "ui.domain_route.error.timeout" = "Timed out waiting for the core routing log. Check the core and retry.";
+
+"ui.selection.fixed" = "Pinned to %@";
+"ui.selection.restore" = "Restore automatic selection";
+"ui.selection.auto" = "Automatic selection";
+"ui.selection.unknown" = "Pin status unavailable";
+"ui.selection.unconfirmed" = "Selection not confirmed. Refresh to check.";
+
+"ui.review.rules" = "Rules   +%d   −%d";
+"ui.review.reordered" = "Existing rules will change order";
+"ui.review.other" = "Other settings also changed. Verify the source.";
+"ui.review.active" = "Selected members being removed: %@";
+"ui.review.restore" = "Restore version";
+"ui.review.apply" = "Apply update";
+"ui.review.save" = "Save new version as copy";
+"ui.review.restore_title" = "Restore preview · %@";
+"ui.review.title" = "Subscription update · %@";
+"ui.review.note" = "Replacing the whole YAML may overwrite local edits. This summary samples additions, removals and changes. Save a local copy to keep the original intact.";
+"ui.review.copy" = "Saved as a local profile. The original and its subscription are unchanged.";
+"ui.review.history" = "Local version history…";
+"ui.review.empty" = "No local backups for this profile.";
+"ui.review.history_note" = "Choose a version to preview. Only the main profile is restored. External files and subscriptions stay unchanged. Future updates may overwrite it.";
+"ui.review.preview" = "Preview changes";
+
+"ui.routes.batch" = "Batch route test";
+"ui.routes.format" = "One host per line. Optionally specify a policy, e.g. example.com => DIRECT";
+"ui.routes.note" = "Starting sends real connections in sequence. Other apps’ process rules are not simulated. Without a specified policy, compare with the last complete run. The list lasts for this controller session.";
+"ui.routes.clear" = "Clear list";
+"ui.routes.same" = "Policy matches · %@";
+"ui.routes.changed" = "Policy differs · Expected %@";
+"ui.routes.dial" = "Policy matched, but connection failed";
+"ui.routes.skip" = "Line skipped";
+"ui.routes.unknown" = "Rule unavailable";
+
+"ui.traffic_stats.ranking.policies" = "By Policy";
+"ui.traffic_stats.search.policies" = "Search policies";
+"ui.traffic_stats.unknown_policy" = "Unknown policy";
+"ui.traffic_stats.policy_note" = "Each connection counts once under its outermost policy. Older records and missing chains appear as unknown.";

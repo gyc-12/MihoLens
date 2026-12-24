@@ -13,10 +13,12 @@ extension AppViewModel {
         }
     }
 
-    enum ReplacementResult: Equatable { case unchanged, saved, applied }
+    enum ReplacementResult: Equatable { case unchanged, saved, applied, copied(String) }
 
     /// The download deliberately runs outside the writer lock. A completed edit invalidates its baseline.
-    func replaceNativeConfig(at url: URL, fromSubscription: Bool = false, load: () async throws -> Data) async throws -> ReplacementResult {
+    func replaceNativeConfig(at url: URL, fromSubscription: Bool = false,
+                             review: ((ConfigReview) -> LocalImportChoice)? = nil,
+                             load: () async throws -> Data) async throws -> ReplacementResult {
         let name = url.lastPathComponent
         let directory = configService.configDirectory
         let selected = configService.selectedConfig
@@ -40,6 +42,26 @@ extension AppViewModel {
         try verifyTarget()
         guard try NativeConfigTransaction.original(at: url) == original else { throw QuickRuleError.contextChanged }
         guard data != original else { return .unchanged }
+        if let review, let original {
+            let diff = try await Task.detached(priority: .utility) { try ConfigReview(from: original, to: data) }.value
+            try verifyTarget()
+            guard try NativeConfigTransaction.original(at: url) == original else { throw QuickRuleError.contextChanged }
+            let choice = review(diff)
+            try verifyTarget()
+            guard try NativeConfigTransaction.original(at: url) == original else { throw QuickRuleError.contextChanged }
+            switch choice {
+            case .cancel: throw CancellationError()
+            case .saveCopy:
+                let copy = try availableCopyName(for: url)
+                let target = url.deletingLastPathComponent().appendingPathComponent(copy)
+                _ = try await replaceNativeConfig(at: target) {
+                    guard try NativeConfigTransaction.original(at: target) == nil else { throw QuickRuleError.contextChanged }
+                    return data
+                }
+                return .copied(copy)
+            case .replace: break
+            }
+        }
         // An inactive local file can still be maintained while the panel displays another machine.
         guard canChangeMachineTarget, !modeSwitchInFlight, providerUpdating.isEmpty else { throw QuickRuleError.contextChanged }
         lifecycle.writer = .replacement

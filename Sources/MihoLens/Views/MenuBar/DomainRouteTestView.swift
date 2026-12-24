@@ -8,8 +8,10 @@ struct DomainRouteTestView: TranslatingView {
     @Environment(\.dismiss) private var dismiss
     let context: DomainRouteContext
 
+    @State private var batch = false
     @State private var domainInput: String
     @State private var runToken: UUID?
+    @State private var startedToken: UUID?
     @State private var isTesting = false
     @State private var result: DomainRouteResult?
     @State private var errorKey: String?
@@ -33,6 +35,15 @@ struct DomainRouteTestView: TranslatingView {
     }
 
     var body: some View {
+        if batch {
+            RouteChecklistView(checklist: appViewModel.controllerSession.routeChecklist,
+                               session: context.session, available: isCoreAvailable) { batch = false }
+        } else {
+            singleTest
+        }
+    }
+
+    private var singleTest: some View {
         ModalSheetContainer(
             title: self.tr("ui.domain_route.title"),
             subtitle: self.subtitle,
@@ -85,6 +96,8 @@ struct DomainRouteTestView: TranslatingView {
                 .appBorderedButtonStyle(prominent: true)
                 .disabled(self.domainInput.trimmed.isEmpty || self.isTesting || !self.isCoreAvailable)
                 if self.isTesting { ProgressView().controlSize(.small) }
+                Button(tr("ui.routes.batch")) { batch = true }
+                    .appBorderedButtonStyle().disabled(isTesting)
                 Spacer()
                 Button(self.tr("ui.action.close")) { self.dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -93,12 +106,13 @@ struct DomainRouteTestView: TranslatingView {
         }
         .onAppear {
             self.isInputFocused = true
-            if !self.domainInput.trimmed.isEmpty, self.isCoreAvailable {
+            if self.runToken == nil, !self.domainInput.trimmed.isEmpty, self.isCoreAvailable {
                 self.triggerTest()
             }
         }
         .task(id: self.runToken) {
-            guard self.runToken != nil else { return }
+            guard let runToken, runToken != startedToken else { return }
+            startedToken = runToken
             let raw = self.domainInput.trimmed
             self.isTesting = true
             self.errorKey = nil

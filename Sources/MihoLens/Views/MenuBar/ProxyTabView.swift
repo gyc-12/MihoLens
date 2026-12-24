@@ -461,6 +461,9 @@ struct ConfigSwitcherMenu: TranslatingView {
             items.append(.separator)
         }
 
+        items.append(.action(self.tr("ui.review.history"), symbol: "clock.arrow.circlepath") {
+            Task { await model.showConfigHistory(named: context.name) }
+        })
         items.append(.action(self.tr("ui.action.delete"), role: .destructive, symbol: "trash") {
             Task { await model.deleteConfigFile(named: context.name) }
         })

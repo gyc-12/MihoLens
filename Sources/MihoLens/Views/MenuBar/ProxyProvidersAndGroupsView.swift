@@ -774,7 +774,13 @@ struct FoldableNodesList<Row: View>: View {
                             .background { PanelScrollIndicatorGuard() }
                             .background {
                                 if self.filter == ProxyNodeFilter() {
-                                    PanelScrollCheckpoint(position: self.unfilteredPosition)
+                                    PanelScrollCheckpoint(position: self.unfilteredPosition) {
+                                        guard !self.didPositionSelection, self.filter == ProxyNodeFilter() else { return }
+                                        self.didPositionSelection = true
+                                        if let selectedNode, result.sections.visible.contains(selectedNode) {
+                                            proxy.scrollTo(selectedNode, anchor: .center)
+                                        }
+                                    }
                                 }
                             }
                     }
@@ -782,16 +788,7 @@ struct FoldableNodesList<Row: View>: View {
                     // and the initial selection intact across filter changes and latency refreshes.
                     .id(self.filter)
                     .scrollIndicators(.hidden)
-                    .onAppear {
-                        guard !self.didPositionSelection else { return }
-                        self.didPositionSelection = true
-                        if let selectedNode, result.sections.visible.contains(selectedNode) {
-                            DispatchQueue.main.async {
-                                guard self.filter == ProxyNodeFilter() else { return }
-                                proxy.scrollTo(selectedNode, anchor: .center)
-                            }
-                        }
-                    }
+
                 }
             } else {
                 self.rows(result.sections)

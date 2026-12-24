@@ -41,6 +41,7 @@ struct ProxyGroupDetailView: TranslatingView {
     @State private var selectedHistoryNode: String?
     @State private var hoveredNode: String?
     @State private var switching = false
+    @State private var restoreFailed = false
 
     private var group: ProxyGroup? { self.proxyStore.proxyGroups.first { $0.name == self.name } }
 
@@ -81,7 +82,23 @@ struct ProxyGroupDetailView: TranslatingView {
                                         value: settings.interval.map { self.tr("ui.diagnostics.interval_seconds", $0) } ?? self.tr("ui.common.unknown"))
                         DiagnosticField(title: "lazy", value: settings.lazy.map { self.tr($0 ? "ui.diagnostics.lazy_on" : "ui.diagnostics.lazy_off") } ?? self.tr("ui.common.unknown"), monospaced: false)
                     }
-                    if ["urltest", "url-test", "fallback"].contains(group.type?.lowercased() ?? "") {
+                    if group.isAutomaticGroup {
+                        HStack {
+                            Text(group.fixed.map { self.tr("ui.selection.fixed", $0) }
+                                 ?? self.tr(group.reportsFixed ? "ui.selection.auto" : "ui.selection.unknown"))
+                                .lineLimit(2)
+                            if group.fixed != nil {
+                                Spacer()
+                                Button(self.tr("ui.selection.restore")) {
+                                    switching = true
+                                    Task {
+                                        restoreFailed = !(await appViewModel.restoreAutomaticSelection(group: group.name))
+                                        switching = false
+                                    }
+                                }.appBorderedButtonStyle().disabled(switching || proxyStore.groupLatencyLoading.contains(name))
+                            }
+                        }
+                        if restoreFailed { SheetNote(text: tr("ui.selection.unconfirmed"), tint: nativeWarning) }
                         SheetNote(text: self.tr("ui.diagnostics.auto_test_note"))
                     }
                     SheetNote(text: self.tr("ui.diagnostics.schedule_note"))
@@ -117,6 +134,7 @@ struct ProxyGroupDetailView: TranslatingView {
             HStack(spacing: 8) {
                 Button {
                     guard !self.switching else { return }
+                    self.restoreFailed = false
                     self.switching = true
                     Task {
                         await self.appViewModel.switchProxy(group: group.name, target: node)

@@ -47,6 +47,7 @@ struct CoreLifecycleCoordinator {
 
 @MainActor
 final class ControllerSessionCoordinator {
+    let routeChecklist = RouteChecklist()
     private(set) var id = UUID()
     var selectionGeneration = 0
     var providerRefreshTask: Task<Void, Never>?
@@ -71,6 +72,7 @@ final class ControllerSessionCoordinator {
     }
 
     func invalidate() {
+        routeChecklist.clear()
         id = UUID()
         providerRefreshTask?.cancel()
         providerRefreshTask = nil

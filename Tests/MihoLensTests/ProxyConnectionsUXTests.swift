@@ -1137,12 +1137,37 @@ struct ProxyConnectionsUXTests {
                           metadata: ConnectionMetadata(network: network, sourceIP: nil, destinationIP: nil, host: host, process: process))
     }
 
+    private func selectionReply(group: String = "Work", now: String = "new", fixed: String = "") throws {
+        let proxy: [String: Any] = ["name": group, "type": "URLTest", "all": ["old", "new"],
+                                     "now": now, "fixed": fixed]
+        let data = try JSONSerialization.data(withJSONObject: ["proxies": [group: proxy]])
+        TestController.reply(.http(200, data), to: "GET /proxies")
+    }
+
+    @Test func unavailableSelectionAndUnpinDoNotDisconnectUnchangedMember() async throws {
+        let env = try environment()
+        defer { env.clean() }
+        let model = env.model
+        model.proxyGroups = [ProxyGroup(name: "Work", type: "URLTest", now: "old", all: ["old", "new"])]
+        model.connectionsStore.applySnapshot([connection("keep", chains: ["old", "Work"])])
+        try selectionReply(now: "old", fixed: "new")
+        await model.switchProxy(group: "Work", target: "new")
+        #expect(model.proxyGroups.first?.fixed == "new")
+        try selectionReply(now: "old")
+        #expect(await model.restoreAutomaticSelection(group: "Work"))
+        #expect(model.proxyGroups.first?.fixed == nil)
+        #expect(model.proxyGroups.first?.reportsFixed == true)
+        #expect(TestController.calls == ["PUT /proxies/Work", "GET /proxies", "DELETE /proxies/Work", "GET /proxies"])
+        #expect(!(await model.restoreAutomaticSelection(group: "Work")))
+    }
+
     @Test func selectorUsesCompleteLiveSnapshotAndIgnoresIndividualCloseFailures() async throws {
         let env = try environment()
         defer { env.clean() }
         let model = env.model
         let group = "组/A 100%"
         model.proxyGroups = [ProxyGroup(name: group, now: "old", all: ["old", "new"])]
+        try selectionReply(group: group)
         let direct = (0..<125).map { connection("direct-\($0)", chains: ["DIRECT"]) }
         model.connectionsStore.applySnapshot(direct + [
             connection("other", chains: ["old", group + "2"]), connection("no-chain"),
@@ -1163,13 +1188,15 @@ struct ProxyConnectionsUXTests {
         let env = try environment()
         defer { env.clean() }
         let model = env.model
+        env.model.proxyGroups = [ProxyGroup(name: "Work", now: "old", all: ["old", "new"])]
+        try selectionReply()
         model.connectionsStore.applySnapshot(stale ? [connection("stale", chains: ["Work"])] : [])
         if stale { model.cancelStream(.connections) }
         let fresh = [connection("fresh", chains: ["Work"]), connection("other", chains: ["Working"])]
         TestController.reply(.http(200, try JSONEncoder().encode(["connections": fresh])), to: "GET /connections")
         await model.switchProxy(group: "Work", target: "new")
         let calls = TestController.calls
-        #expect(Array(calls.prefix(3)) == ["PUT /proxies/Work", "GET /connections", "DELETE /connections/fresh"])
+        #expect(calls == ["GET /connections", "PUT /proxies/Work", "GET /proxies", "DELETE /connections/fresh"])
         #expect(calls.filter { $0 == "GET /connections" }.count == 1)
         #expect(calls.filter { $0.hasPrefix("DELETE ") }.count == 1)
     }
@@ -1177,6 +1204,8 @@ struct ProxyConnectionsUXTests {
     @Test func snapshotFailureLeavesSwitchSuccessfulAndDoesNotRetry() async throws {
         let env = try environment()
         defer { env.clean() }
+        env.model.proxyGroups = [ProxyGroup(name: "Work", now: "old", all: ["old", "new"])]
+        try selectionReply()
         TestController.reply(.offline, to: "GET /connections")
         await env.model.switchProxy(group: "Work", target: "new")
         #expect(TestController.calls.filter { $0 == "GET /connections" }.count == 1)
@@ -1189,6 +1218,8 @@ struct ProxyConnectionsUXTests {
         let env = try environment()
         defer { env.clean() }
         let model = env.model
+        env.model.proxyGroups = [ProxyGroup(name: "Work", now: "old", all: ["old", "new"])]
+        try selectionReply()
         let previousClient = try model.clientOrThrow()
         let snapshot = try JSONEncoder().encode(["connections": [connection("same-id", chains: ["Work"])]])
         TestController.reply(.afterTargetChange(snapshot) {
@@ -1197,7 +1228,7 @@ struct ProxyConnectionsUXTests {
             model.ensureAPIClient()
         }, to: "GET /connections")
         await model.switchProxy(group: "Work", target: "next")
-        #expect(TestController.calls == ["PUT /proxies/Work", "GET /connections"])
+        #expect(TestController.calls == ["GET /connections"])
         #expect(previousClient !== model.apiClient && previousClient.secret == nil)
     }
 
@@ -1220,17 +1251,19 @@ struct ProxyConnectionsUXTests {
         let model = env.model
         #expect(model.autoCloseConnectionsOnSwitch)
         model.proxyGroups = [ProxyGroup(name: "Work", now: "same", all: ["same", "other"])]
+        try selectionReply(now: "same")
         await model.switchProxy(group: "Work", target: "same")
         model.autoCloseConnectionsOnSwitch = false
         let reopened = try NativeRuleTestEnvironment(defaults: env.defaults)
         defer { reopened.clean() }
         #expect(!reopened.model.autoCloseConnectionsOnSwitch)
         await model.switchProxy(group: "Work", target: "other")
+        #expect(!TestController.calls.contains { $0.contains("/connections") })
         model.autoCloseConnectionsOnSwitch = true
         TestController.reply(.http(400), to: "PUT /proxies/Work")
         await model.switchProxy(group: "Work", target: "invalid")
         #expect(TestController.calls.filter { $0 == "PUT /proxies/Work" }.count == 3)
-        #expect(!TestController.calls.contains { $0.contains("/connections") })
+        #expect(!TestController.calls.contains { $0.hasPrefix("DELETE /connections") })
         #expect(model.errorLogs.contains { $0.level == "error" })
     }
 
@@ -1531,6 +1564,7 @@ struct ProxyConnectionsUXTests {
         #expect(first.submenu?.items.map(\.title) == [longName, "B"])
         #expect(first.submenu?.items.map(\.state) == [.on, .off])
         let selected = try #require(first.submenu?.item(withTitle: longName))
+        try selectionReply(now: longName)
         CompactMenu.performAction(for: selected)
         let success = model.tr("log.action.success", model.tr("log.action_name.switch_proxy", "Work", longName))
         let timeout = ContinuousClock.now.advanced(by: .seconds(3))
@@ -2349,6 +2383,21 @@ extension ProxyConnectionsUXTests {
             return try #require(find(NSScrollView.self) { ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 35 })
         }
 
+        func waitForSelection() async throws -> NSScrollView {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var last: NSScrollView?
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                last = find(NSScrollView.self) { ($0.documentView?.frame.height ?? 0) > 2000 }
+                if let last, last.documentVisibleRect.minY > 2000 { return last }
+                try await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline
+            let visible = last?.documentVisibleRect ?? .zero
+            let height = last?.documentView?.frame.height ?? 0
+            try #require(visible.minY > 2000, "Initial selection missing, visible \(visible), height \(height)")
+            return try #require(last)
+        }
+
         func scroll(_ view: NSScrollView, to y: CGFloat) {
             view.contentView.scroll(to: NSPoint(x: 0, y: y))
             view.reflectScrolledClipView(view.contentView)
@@ -2453,7 +2502,7 @@ extension ProxyConnectionsUXTests {
         }
         let panel = OffscreenPanel(content, size: CGSize(width: 308, height: 320))
         defer { panel.close() }
-        let initial = try await panel.settle()
+        let initial = try await panel.waitForSelection()
         try #require(initial.documentVisibleRect.minY > 2000)
         panel.scroll(initial, to: 2150)
         let before = try await panel.settle()

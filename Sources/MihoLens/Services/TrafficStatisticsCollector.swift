@@ -177,11 +177,15 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
     }
 
     func queryDrilldown(targetID: String, dimension: TrafficRankingDimension, name: String, range: TrafficStatisticsRange,
+                        policyApps: Bool = false,
                         filter: TrafficOutboundFilter, now: Date = Date()) async throws -> [TrafficDrilldownEntry] {
         try await self.perform { collector in
             try collector.flush(now: now)
             let store = try collector.openStore(now: now)
             switch dimension {
+            case .policies:
+                return try store.queryPolicy(targetID: targetID, policy: name, apps: policyApps,
+                                             range: range, filter: filter, now: now)
             case .apps: return try store.queryDomainsForApp(targetID: targetID, appName: name, range: range, filter: filter, now: now)
             case .domains: return try store.queryAppsForDomain(targetID: targetID, domain: name, range: range, filter: filter, now: now)
             }
@@ -245,8 +249,10 @@ final class TrafficStatisticsCollector: @unchecked Sendable {
                 if attributionCache.count < 256 { attributionCache.updateValue(attribution, forKey: source) }
             }
             guard let attribution else { continue }
+            // mihomo lists the leaf first. Charge the delta once to the outermost policy.
+            let policy = connection.chains?.last.trimmedNonEmpty ?? ""
             let key = TrafficUsageEntry.Key(targetID: targetID, bucketTimestamp: bucket, appName: attribution.app,
-                                           domain: attribution.domain, outbound: attribution.outbound)
+                                           domain: attribution.domain, outbound: attribution.outbound, policy: policy)
             var entry = self.pending[key] ?? TrafficUsageEntry(key: key, appPath: "", upload: 0, download: 0, connHits: 0)
             if !attribution.path.isEmpty { entry.appPath = attribution.path }
             entry.upload += deltaUp

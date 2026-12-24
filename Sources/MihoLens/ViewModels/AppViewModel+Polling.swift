@@ -419,7 +419,8 @@ extension AppViewModel {
             && self.appliedProviderConfig?.status == self.processManager.status
             ? self.appliedProviderConfig?.groupVisibilityOverrides ?? [:] : [:]
         if let proxyProviders { self.publishRuntimeProxyProviders(proxyProviders) }
-        let proxiesWithHealthcheckConfig = response.proxies.values.map { proxy in
+        let groupsWithHealthcheck = response.proxies.values.compactMap { proxy -> ProxyGroup? in
+            guard !proxy.all.isEmpty else { return nil }
             let provider = providerLookup[proxy.name]
             let resolvedTestURL = proxy.testUrl?.trimmedNonEmpty ?? provider?.testUrl?.trimmedNonEmpty
             let resolvedTimeout = proxy.timeout.flatMap { $0 > 0 ? $0 : nil }
@@ -429,7 +430,7 @@ extension AppViewModel {
                 name: proxy.name,
                 type: proxy.type,
                 now: proxy.now,
-                fixed: proxy.fixed,
+                fixed: proxy.fixed, reportsFixed: proxy.reportsFixed,
                 all: proxy.all,
                 testUrl: resolvedTestURL,
                 timeout: resolvedTimeout,
@@ -446,20 +447,17 @@ extension AppViewModel {
             sortIndexMap[name] = index
         }
 
-        let groups = proxiesWithHealthcheckConfig
-            .enumerated()
-            .filter { !$0.element.all.isEmpty }
+        let groups = groupsWithHealthcheck
             .sorted { lhs, rhs in
-                let lhsOrder = sortIndexMap[lhs.element.name] ?? .max
-                let rhsOrder = sortIndexMap[rhs.element.name] ?? .max
+                let lhsOrder = sortIndexMap[lhs.name] ?? .max
+                let rhsOrder = sortIndexMap[rhs.name] ?? .max
 
                 if lhsOrder != rhsOrder {
                     return lhsOrder < rhsOrder
                 }
 
-                return lhs.element.name.localizedCaseInsensitiveCompare(rhs.element.name) == .orderedAscending
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
-            .map(\.element)
 
         var delaySamples: [String: [ProxyLatencySample]] = [:]
         var nodeTypes: [String: String] = [:]
@@ -474,14 +472,16 @@ extension AppViewModel {
             if let type = proxy.type.trimmedNonEmpty {
                 nodeTypes[proxy.name] = type
             }
-            if !proxy.delayHistory.isEmpty {
+            if !proxy.latencyHistory.isEmpty {
                 delaySamples[proxy.name] = proxy.latencyHistory
             }
         }
 
+        var names = Set(response.proxies.keys)
         for provider in providerLookup.values {
             for node in provider.proxies ?? [] {
-                if !node.delayHistory.isEmpty, delaySamples[node.name] == nil {
+                names.insert(node.name)
+                if !node.latencyHistory.isEmpty, delaySamples[node.name] == nil {
                     delaySamples[node.name] = node.latencyHistory
                 }
                 if let type = node.type.trimmedNonEmpty, nodeTypes[node.name] == nil {
@@ -492,15 +492,25 @@ extension AppViewModel {
 
         self.proxyGroups = groups
         var history: [String: [ProxyLatencySample]] = [:]
-        for name in Set(response.proxies.keys).union(providerLookup.values.flatMap { ($0.proxies ?? []).map(\.name) }) {
-            let merged = ProxyLatencySample.merge(api: delaySamples[name] ?? [], previous: self.proxyLatencyHistory[name] ?? [])
+        history.reserveCapacity(delaySamples.count)
+        let previous = self.proxyLatencyHistory
+        for name in names {
+            let merged = ProxyLatencySample.merge(api: delaySamples[name] ?? [], previous: previous[name] ?? [])
             if !merged.isEmpty { history[name] = merged }
         }
-        let ambiguous = Dictionary(grouping: providerLookup.values.filter { $0.vehicleType?.lowercased() != "compatible" }
-            .flatMap { ($0.proxies ?? []).map(\.name) }, by: { $0 }).filter { $0.value.count > 1 }.keys
-        self.proxyStore.timedOutNodes = Set(delaySamples.compactMap { name, samples in
-            ProxyLatencySample.hasConsecutiveTimeouts(samples) && history[name]?.last?.delay == 0 ? name : nil
-        }).subtracting(ambiguous)
+        var timedOut = Set(delaySamples.compactMap { name, samples in
+            history[name]?.last?.delay == 0 && ProxyLatencySample.hasConsecutiveTimeouts(samples) ? name : nil
+        })
+        // Only timeout candidates need the cross-provider ambiguity check.
+        if !timedOut.isEmpty {
+            var seen: Set<String> = []
+            for provider in providerLookup.values where provider.vehicleType?.lowercased() != "compatible" {
+                for node in provider.proxies ?? [] where timedOut.contains(node.name) {
+                    if !seen.insert(node.name).inserted { timedOut.remove(node.name) }
+                }
+            }
+        }
+        self.proxyStore.timedOutNodes = timedOut
         self.proxyLatencyHistory = history
         self.proxyNodeTypes = nodeTypes
         self.proxyStore.proxyDialerProxies = dialers

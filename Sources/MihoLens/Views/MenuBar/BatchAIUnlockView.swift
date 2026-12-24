@@ -33,6 +33,7 @@ struct BatchAIUnlockView: TranslatingView {
     @State private var searchQuery: String = ""
 
     @State private var items: [BatchUnlockNodeItem] = []
+    @State private var probeIndices: [String: Int] = [:]
     @State private var retryBackup: [String: BatchUnlockStatus] = [:]
     @State private var skippedTimedOutCount: Int = 0
     @State private var isStartingCore: Bool = false
@@ -128,17 +129,14 @@ struct BatchAIUnlockView: TranslatingView {
                                               providers: self.proxyStore.proxyProvidersDetail, items: self.items)
     }
 
-    private var sortedItems: [BatchUnlockNodeItem] {
-        BatchUnlockCandidateBuilder.sortedItems(self.items)
-    }
-
     private var filteredItems: [BatchUnlockNodeItem] {
         let query = self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return self.sortedItems.filter { item in
+        let matches = self.items.filter { item in
             guard self.filter.matches(item.status, target: self.target) else { return false }
             guard !query.isEmpty else { return true }
             return item.nodeName.localizedCaseInsensitiveContains(query)
         }
+        return BatchUnlockCandidateBuilder.sortedItems(matches)
     }
 
     private var completedCount: Int {
@@ -591,6 +589,8 @@ struct BatchAIUnlockView: TranslatingView {
                 BatchUnlockNodeItem(nodeName: node, orderIndex: idx, status: .pending)
             }
         }
+        self.probeIndices = Dictionary(self.items.enumerated().map { ($0.element.nodeName, $0.offset) },
+                                       uniquingKeysWith: { first, _ in first })
         self.probeSession = self.appViewModel.controllerSessionID
         self.probeGeneration = self.appViewModel.proxyProviderPresentationGeneration
         self.isRunning = true
@@ -680,11 +680,11 @@ struct BatchAIUnlockView: TranslatingView {
             self.isStartingCore = false
             self.activeWorkerCount = workerCount
         case let .nodeChecking(nodeName):
-            if let idx = self.items.firstIndex(where: { $0.nodeName == nodeName }) {
+            if let idx = probeIndices[nodeName], items.indices.contains(idx), items[idx].nodeName == nodeName {
                 self.items[idx].status = .checking
             }
         case let .nodeCompleted(nodeName, result, googleLocation, elapsedMs):
-            if let idx = self.items.firstIndex(where: { $0.nodeName == nodeName }) {
+            if let idx = probeIndices[nodeName], items.indices.contains(idx), items[idx].nodeName == nodeName {
                 self.items[idx].status = .completed(
                     result: result,
                     googleLocation: googleLocation,

@@ -208,6 +208,9 @@ struct TrafficStatisticsView: TranslatingView {
             .pickerStyle(.segmented)
             .labelsHidden()
             self.filterTextField(self.tr("ui.traffic_stats.search.\(dimension.rawValue)"), text: self.$search)
+            if dimension == .policies {
+                SheetNote(text: tr("ui.traffic_stats.policy_note"))
+            }
             if let note = self.processNote {
                 SheetNote(text: note, symbol: "info.circle")
             }
@@ -240,6 +243,7 @@ struct TrafficStatisticsView: TranslatingView {
 
     private func rankings(_ report: TrafficStatisticsReport) -> [RankedEntry] {
         let entries = switch self.dimension {
+        case .policies: report.topPolicies
         case .apps: report.topApps.map {
             TrafficDrilldownEntry(name: $0.appName, path: $0.appPath, upload: $0.upload, download: $0.download,
                                   proxyBytes: $0.proxyBytes, directBytes: $0.directBytes)
@@ -329,12 +333,19 @@ private struct TrafficStatisticsDrilldown: TranslatingView {
     let range: TrafficStatisticsRange
     let filter: TrafficOutboundFilter
     let now: Date
+    @State private var policyApps = false
     @State private var rows: [TrafficDrilldownEntry]?
     @State private var error: String?
 
     var body: some View {
-        let detailDimension: TrafficRankingDimension = self.dimension == .apps ? .domains : .apps
+        let detailDimension: TrafficRankingDimension = dimension == .domains || policyApps ? .apps : .domains
         VStack(alignment: .leading, spacing: T.space6) {
+            if dimension == .policies {
+                Picker(tr("ui.traffic_stats.ranking"), selection: $policyApps) {
+                    Text(tr("ui.traffic_stats.ranking.domains")).tag(false)
+                    Text(tr("ui.traffic_stats.ranking.apps")).tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+            }
             AppSectionHeader(self.tr("ui.traffic_stats.detail.\(detailDimension.rawValue)"))
             if let error = self.error {
                 SheetNote(text: error, symbol: "exclamationmark.circle")
@@ -355,10 +366,12 @@ private struct TrafficStatisticsDrilldown: TranslatingView {
         }
         .padding(T.space8)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: T.cornerRadius))
-        .task {
+        .task(id: policyApps) {
+            rows = nil
+            error = nil
             do {
                 let rows = try await self.appViewModel.trafficStatisticsCollector.queryDrilldown(
-                    targetID: self.targetID, dimension: self.dimension, name: self.name, range: self.range, filter: self.filter, now: self.now)
+                    targetID: self.targetID, dimension: self.dimension, name: self.name, range: self.range, policyApps: policyApps, filter: self.filter, now: self.now)
                 if !Task.isCancelled { self.rows = rows }
             } catch {
                 if !Task.isCancelled { self.error = self.tr("ui.traffic_stats.load_failed", error.localizedDescription) }
@@ -444,7 +457,9 @@ private extension TranslatingView {
     }
 
     func trafficLabel(_ name: String, dimension: TrafficRankingDimension) -> String {
-        name.isEmpty ? self.tr(dimension == .apps ? "ui.traffic_stats.unknown_app" : "ui.traffic_stats.unknown_domain") : name
+        guard name.isEmpty else { return name }
+        if dimension == .policies { return tr("ui.traffic_stats.unknown_policy") }
+        return tr(dimension == .apps ? "ui.traffic_stats.unknown_app" : "ui.traffic_stats.unknown_domain")
     }
 
     @ViewBuilder
@@ -454,7 +469,7 @@ private extension TranslatingView {
             Image(nsImage: icon)
                 .resizable().frame(width: 24, height: 24).accessibilityHidden(true)
         } else {
-            IconBadge(symbol: dimension == .apps ? "app" : "globe", tint: self.nativeInfo)
+            IconBadge(symbol: dimension == .apps ? "app" : dimension == .policies ? "point.3.connected.trianglepath.dotted" : "globe", tint: self.nativeInfo)
         }
     }
 

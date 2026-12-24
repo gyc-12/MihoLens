@@ -24,6 +24,17 @@ swift test
 
 OpenSpec 的变更位于 `openspec/changes/`，项目约束位于 `openspec/config.yaml`。新功能先完善 proposal、design、specs 和 tasks，再实现与验证。当前快捷规则变更为 `quick-add-routing-rule`。
 
+## 分流与流量验证
+
+```sh
+MIHOLENS_TEST_PROXY_BENCHMARK=1 swift test -c release --filter proxyRefreshBenchmark
+MIHOLENS_TEST_MIHOMO=/absolute/path/to/mihomo swift test --filter isolatedAutomaticSelectionAndChecklist
+```
+
+刷新基准使用 16 个选择组与 GLOBAL，按提供者缓存和内联两种模型分别测量。每组预热 5 次，再取 50 次主线程合并数据的 P50 和 P95，不计网络与绘制。真实核心用临时目录、回环控制器、临时代理端口和拒绝规则，不依赖外网。
+
+流量统计首次打开旧库时在事务内迁移聚合表，将策略加入主键，旧记录保留为未知策略。旧版客户端使用不同的写入语句。回退测试请使用独立数据目录或先保留完整的旧库备份。测试使用临时 SQLite 文件。
+
 ## 原生配置原则
 
 MihoLens 是 mihomo 管理面板。规则保存到原生 `rules` 或已有 `type: file` 的规则集，同一配置可以脱离 MihoLens 运行。不添加私有规则数据库，也不在启动时做隐式合并。整份订阅覆盖更新的取舍须明确呈现给用户。

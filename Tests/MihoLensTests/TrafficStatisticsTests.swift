@@ -35,6 +35,57 @@ struct TrafficStatisticsTests {
                           appPath: path, upload: up, download: down, connHits: 1)
     }
 
+    @Test func policyDrilldownCountsEachDeltaOnceEvenAcrossChains() async throws {
+        try await withDatabase { url in
+            let collector = TrafficStatisticsCollector(databaseURL: url)
+            for (policy, bytes) in [("Work", 50), ("Media", 70)] {
+                let frame = try self.frame([connection("a", bytes, 0, chains: ["Leaf", "Sub", policy]),
+                                            connection("b", 25, 0, chains: ["Leaf", "Sub", "Work"])])
+                collector.enqueue(frame, targetID: "local", now: now)
+            }
+            let report = try await collector.queryReport(targetID: "local", range: .day, filter: .all, now: now)
+            #expect(report.totalUpload == 95)
+            #expect(report.topPolicies.map(\.name) == ["Work", "Media"])
+            #expect(report.topPolicies.map(\.upload) == [75, 20])
+            for apps in [true, false] {
+                let details = try await collector.queryDrilldown(targetID: "local", dimension: .policies, name: "Work",
+                                                                range: .day, policyApps: apps, filter: .proxy, now: now)
+                #expect(details.first?.name == (apps ? "curl" : "example.com"))
+                #expect(details.first?.upload == 75)
+            }
+        }
+    }
+
+    @Test func legacyRowsRemainUnknownAfterMigrationAndRollup() async throws {
+        try await withDatabase { url in
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var db: OpaquePointer?
+            try #require(sqlite3_open(url.path, &db) == SQLITE_OK)
+            let old = now.addingTimeInterval(-9 * 86400)
+            let schema = """
+            CREATE TABLE traffic_usage_buckets (target_id TEXT, granularity INTEGER, bucket_ts INTEGER,
+                app_name TEXT, app_path TEXT, domain TEXT, outbound INTEGER, upload INTEGER, download INTEGER,
+                conn_hits INTEGER, PRIMARY KEY(target_id,granularity,bucket_ts,app_name,domain,outbound)) WITHOUT ROWID;
+            CREATE INDEX idx_traffic_target_gran_ts ON traffic_usage_buckets(target_id,granularity,bucket_ts);
+            INSERT INTO traffic_usage_buckets VALUES ('local',0,\(Int64(old.timeIntervalSince1970)),'curl','','a.test',1,10,50,1);
+            """
+            let status = sqlite3_exec(db, schema, nil, nil, nil)
+            sqlite3_close(db)
+            try #require(status == SQLITE_OK)
+            do {
+                let store = try TrafficStatisticsStore(databaseURL: url, now: old)
+                let key = TrafficUsageEntry.Key(targetID: "local", bucketTimestamp: Int64(old.timeIntervalSince1970),
+                                                appName: "curl", domain: "a.test", outbound: .proxy, policy: "Work")
+                try store.upsert(entries: [.init(key: key, appPath: "", upload: 8, download: 2, connHits: 1)], now: old)
+            }
+            let reopened = try TrafficStatisticsStore(databaseURL: url, now: now)
+            let report = try reopened.queryReport(targetID: "local", range: .month, filter: .proxy, now: now)
+            #expect(report.topPolicies.map(\.name) == ["", "Work"])
+            #expect(report.topPolicies.map(\.totalBytes) == [60, 10])
+            #expect(report.topApps.first?.totalBytes == 70)
+        }
+    }
+
     @Test func storeUses512KiBPageCacheAcrossMaintenanceAndQueries() async throws {
         try await self.withDatabase { url in
             let store = try TrafficStatisticsStore(databaseURL: url, now: self.now)

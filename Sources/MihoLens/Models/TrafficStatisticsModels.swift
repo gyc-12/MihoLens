@@ -49,7 +49,7 @@ enum TrafficOutboundFilter: String, CaseIterable, Sendable, Equatable {
 }
 
 enum TrafficRankingDimension: String, CaseIterable, Sendable, Equatable {
-    case apps, domains
+    case apps, domains, policies
 }
 
 struct TrafficTimeBucket: Sendable, Equatable {
@@ -101,6 +101,7 @@ struct TrafficStatisticsReport: Sendable, Equatable {
     let series: [TrafficTimeBucket]
     let topApps: [TrafficAppRanking]
     let topDomains: [TrafficDomainRanking]
+    var topPolicies: [TrafficDrilldownEntry] = []
 }
 
 struct TrafficUsageEntry: Sendable, Equatable {
@@ -110,6 +111,7 @@ struct TrafficUsageEntry: Sendable, Equatable {
         let appName: String
         let domain: String
         let outbound: TrafficOutboundKind
+        var policy = ""
     }
 
     let key: Key

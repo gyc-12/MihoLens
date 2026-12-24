@@ -246,6 +246,58 @@ struct ProxyGroupNodeMenuTests {
         #expect(final.groups.first?.excludeFilter == "^ManualIgnore$")
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"] != nil))
+    func isolatedAutomaticSelectionAndChecklist() async throws {
+        let binary = try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_MIHOMO"])
+        let env = try NativeRuleTestEnvironment(realCoreBinary: binary, systemProxy: SimulatedProxy())
+        let model = env.model
+        defer { model.cancelOwnedTasks(); model.processManager.stopImmediately(); env.clean() }
+        let control = try freePort()
+        var port = try freePort()
+        while port == control { port = try freePort() }
+        let controller = "127.0.0.1:\(control)"
+        let secret = UUID().uuidString
+        let yaml = Data("""
+            external-controller: "\(controller)"
+            secret: "\(secret)"
+            mixed-port: \(port)
+            allow-lan: false
+            tun: {enable: false}
+            mode: rule
+            proxies:
+              - {name: A, type: socks5, server: 127.0.0.1, port: 1}
+              - {name: B, type: socks5, server: 127.0.0.1, port: 1}
+            proxy-groups:
+              - {name: Auto, type: url-test, proxies: [A,B], url: 'http://127.0.0.1:1/', interval: 0}
+              - {name: Manual, type: select, proxies: [A,B]}
+            rules: ['DOMAIN,one.test,REJECT', 'MATCH,REJECT']
+            """.utf8)
+        try yaml.write(to: env.config)
+        model.controller = controller
+        model.controllerSecret = secret
+        model.autoCloseConnectionsOnSwitch = false
+        _ = try await model.processManager.start(configPath: env.config.path, controller: controller)
+        let client = MihomoAPIService(controller: controller, secret: secret)
+        var loaded = false
+        for _ in 0..<80 {
+            if let _: VersionInfo = try? await client.request(.version) { loaded = true; break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(loaded)
+        await model.switchProxy(group: "Auto", target: "B")
+        try #require(model.proxyGroups.first { $0.name == "Auto" }?.fixed == "B")
+        #expect(await model.restoreAutomaticSelection(group: "Auto"))
+        #expect(!(await model.restoreAutomaticSelection(group: "Manual")))
+        let snapshot: ProxyGroupsResponse = try await client.request(.proxies)
+        #expect(snapshot.proxies["Auto"]?.fixed == nil)
+        let list = model.controllerSession.routeChecklist
+        list.input = "one.test => REJECT\ntwo.test => DIRECT"
+        await list.run(valid: { true }) { await model.testDomainRoute($0) }
+        #expect(list.rows.map(\.mismatch) == [false, true])
+        #expect(list.rows.allSatisfy { if case .matched = $0.outcome { return true }; return false })
+        #expect(try Data(contentsOf: env.config) == yaml)
+    }
+
     private func freePort() throws -> UInt16 {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         try #require(fd >= 0)

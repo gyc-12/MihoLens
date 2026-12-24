@@ -71,6 +71,7 @@ enum Endpoint {
 
     case proxies
     case proxyDelay(name: String, url: String, timeout: Int, expected: String? = nil)
+    case unfixProxy(name: String)
     case switchProxy(name: String, target: String)
 
     case proxyProviders
@@ -103,7 +104,7 @@ enum Endpoint {
             .put
         case .patchConfigs:
             .patch
-        case .closeAllConnections, .closeConnection:
+        case .closeAllConnections, .closeConnection, .unfixProxy:
             .delete
         case .flushFakeIPCache, .flushDNSCache, .upgradeCore, .upgradeGeo:
             .post
@@ -120,7 +121,7 @@ enum Endpoint {
         case let .groupDelay(name, _, _): "/group/\(name.urlPathSegmentEscaped)/delay"
         case .proxies: "/proxies"
         case let .proxyDelay(name, _, _, _): "/proxies/\(name.urlPathSegmentEscaped)/delay"
-        case let .switchProxy(name, _): "/proxies/\(name.urlPathSegmentEscaped)"
+        case let .switchProxy(name, _), let .unfixProxy(name): "/proxies/\(name.urlPathSegmentEscaped)"
         case .proxyProviders:
             Self.proxyProvidersPath
         case let .proxyProvider(name), let .updateProxyProvider(name):
@@ -149,7 +150,7 @@ enum Endpoint {
         let route: String = switch self {
         case .groupDelay: "/group/:group/delay"
         case .proxyDelay: "/proxies/:node/delay"
-        case .switchProxy: "/proxies/:group"
+        case .switchProxy, .unfixProxy: "/proxies/:group"
         case .proxyProvider, .updateProxyProvider: "/providers/proxies/:provider"
         case .proxyProviderHealthcheck: "/providers/proxies/:provider/healthcheck"
         case .proxyProviderProxyHealthcheck: "/providers/proxies/:provider/:node/healthcheck"
