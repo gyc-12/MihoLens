@@ -792,6 +792,7 @@
 "ui.network_checks.title" = "网络检测";
 "ui.network_checks.current" = "当前网络";
 "ui.network_checks.batch" = "批量解锁";
+"ui.network_checks.ip_quality" = "IP 质量";
 "ui.network_checks.find_nodes" = "查找可用节点";
 "ui.network_checks.busy" = "另一个服务正在批量检测，请等检测完成或先停止检测。";
 "ui.sites.route" = "检测使用的策略组";
@@ -990,6 +991,45 @@
 "ui.batch_unlock.error.binary_unavailable" = "未检测到可用的本地 mihomo 内核可执行文件。";
 "ui.batch_unlock.error.stalled" = "连续 90 秒没有检测结果，已停止本次临时检测。请检查网络后重试。";
 "ui.batch_unlock.error.startup_failed" = "探测内核启动失败：%@";
+"ui.batch_unlock.error.route_selection_mismatch" = "隔离内核无法还原当前策略组的选中线路。请刷新策略组及提供商后重试。";
+
+// Batch IP quality check
+"ui.batch_ip_quality.menu_action" = "批量检测 IP 质量…";
+"ui.batch_ip_quality.include_ipv6" = "附带测 IPv6";
+"ui.batch_ip_quality.concurrency" = "并发数";
+"ui.batch_ip_quality.concurrency_warning" = "多个节点共用出口时，高并发可能导致限流或超时。";
+"ui.batch_ip_quality.batch_time" = "本批检测时间 %@";
+"ui.batch_ip_quality.note" = "使用独立临时内核并发检测，主源 IPPure、限流自动降级 IPQuery，不影响当前节点与连接。";
+"ui.batch_ip_quality.error.remote_unsupported" = "批量 IP 质量检测依赖本地临时内核，远程托管模式暂不支持。";
+"ui.batch_ip_quality.retry_failed" = "仅复测失败 (%d)";
+"ui.batch_ip_quality.no_destination" = "没有可直接选用这些节点的手动组，可复制低风险节点列表。";
+"ui.batch_ip_quality.copy_clean" = "复制低风险 (%d)";
+"ui.batch_ip_quality.copied_log" = "已复制 IP 质量低风险节点列表（共 %d 个）";
+"ui.batch_ip_quality.copied_banner" = "低风险 IP 节点（%d 个）";
+"ui.batch_ip_quality.filter.low_risk" = "低风险";
+"ui.batch_ip_quality.filter.residential" = "住宅";
+"ui.batch_ip_quality.filter.native" = "原生";
+"ui.batch_ip_quality.filter.elevated_risk" = "中高风险";
+"ui.batch_ip_quality.filter.failed" = "失败";
+"ui.batch_ip_quality.search_placeholder" = "搜索节点、IP、地区或 ASN";
+"ui.batch_ip_quality.tier.veryClean" = "极纯净";
+"ui.batch_ip_quality.tier.low" = "低风险";
+"ui.batch_ip_quality.tier.moderate" = "中风险";
+"ui.batch_ip_quality.tier.high" = "高风险";
+"ui.batch_ip_quality.tier.unknown" = "未知";
+"ui.batch_ip_quality.score_badge" = "%d · %@";
+"ui.batch_ip_quality.shared_ip" = "同 IP ×%d";
+"ui.batch_ip_quality.shared_ip_hint" = "本批次有 %d 个节点共享该主出口 IP";
+"ui.batch_ip_quality.tooltip_score" = "风险评分：%d/100（%@）";
+"ui.batch_ip_quality.source_hint" = "数据源：%@";
+"ui.batch_ip_quality.score_source" = "评分来源：%@";
+"ui.batch_ip_quality.fallback_hint" = "IPPure %@，已自动降级到 %@";
+"ui.batch_ip_quality.cached_badge" = "%@ 缓存";
+"ui.batch_ip_quality.cached_hint" = "IPPure %@；由 %@ 确认当前出口，复用 %@ 缓存";
+"ui.batch_ip_quality.secondary_failure" = "备用源 IPQuery：%@";
+"ui.batch_ip_quality.failure.rate_limited" = "被限流 (429)";
+"ui.batch_ip_quality.failure.blocked" = "风控拦截 (403)";
+"ui.batch_ip_quality.failure.route_mismatch" = "选中线路未确认";
 
 /* 流量统计 */
 "ui.traffic_stats.title" = "流量统计";

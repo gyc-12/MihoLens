@@ -246,9 +246,14 @@ enum GeminiRegionProbe {
     }
 
     static func curlArguments(proxy: URL, target: String) -> [String] {
+        self.curlArguments(proxy: proxy, target: target, accept: "text/html,text/plain", maxTime: 15, maxBytes: self.byteLimit)
+    }
+
+    static func curlArguments(proxy: URL, target: String, accept: String, maxTime: Int, maxBytes: Int) -> [String] {
         var arguments = ["--disable", "--silent", "--proxy", proxy.absoluteString, "--noproxy", "", "--globoff",
-            "--proto", "=https", "--proto-redir", "=https", "--location", "--max-redirs", "8", "--connect-timeout", "5", "--max-time", "15",
-            "--max-filesize", String(byteLimit), "--header", "Accept-Language: en-US,en;q=0.9", "--header", "Accept: text/html,text/plain",
+            "--proto", "=https", "--proto-redir", "=https", "--location", "--max-redirs", "8", "--connect-timeout", "5",
+            "--max-time", String(max(1, maxTime)), "--max-filesize", String(maxBytes),
+            "--header", "Accept-Language: en-US,en;q=0.9", "--header", "Accept: \(accept)",
             "--user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"]
         let targetHost = URL(string: target)?.host?.lowercased() ?? ""
         if targetHost == "gemini.google.com" {
@@ -261,10 +266,25 @@ enum GeminiRegionProbe {
     }
 
     static func fetchPage(proxy: URL, target: String) async throws -> GeminiPage {
+        try await self.runCurl(arguments: self.curlArguments(proxy: proxy, target: target), maxBytes: self.byteLimit)
+    }
+
+    static func fetchJSON(proxy: URL, target: String, maxTime: Int = 10) async throws -> GeminiPage {
+        let limit = 256 * 1024
+        let args = self.curlArguments(
+            proxy: proxy,
+            target: target,
+            accept: "application/json,text/plain",
+            maxTime: maxTime,
+            maxBytes: limit)
+        return try await self.runCurl(arguments: args, maxBytes: limit)
+    }
+
+    private static func runCurl(arguments: [String], maxBytes: Int) async throws -> GeminiPage {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        process.arguments = curlArguments(proxy: proxy, target: target)
+        process.arguments = arguments
         process.environment = ["LC_ALL": "C"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
@@ -276,7 +296,7 @@ enum GeminiRegionProbe {
             // Swift's cooperative pool so cancellation and the timeout can still run.
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
-                    continuation.resume(with: Result { try Self.readResponse(process: process, output: output) })
+                    continuation.resume(with: Result { try Self.readResponse(process: process, output: output, maxBytes: maxBytes) })
                 }
             }
         } onCancel: {
@@ -284,21 +304,21 @@ enum GeminiRegionProbe {
         }
     }
 
-    private static func readResponse(process: Process, output: Pipe) throws -> GeminiPage {
+    private static func readResponse(process: Process, output: Pipe, maxBytes: Int) throws -> GeminiPage {
         defer { try? output.fileHandleForReading.close() }
         var bytes = Data()
         while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-            guard bytes.count + chunk.count <= byteLimit + 8192 else {
+            guard bytes.count + chunk.count <= maxBytes + 8192 else {
                 if process.isRunning { process.terminate() }
                 throw URLError(.dataLengthExceedsMaximum)
             }
             bytes.append(chunk)
         }
         process.waitUntilExit()
-        return try parseResponse(bytes, exitStatus: process.terminationStatus)
+        return try parseResponse(bytes, exitStatus: process.terminationStatus, maxBytes: maxBytes)
     }
 
-    static func parseResponse(_ output: Data, exitStatus: Int32) throws -> GeminiPage {
+    static func parseResponse(_ output: Data, exitStatus: Int32, maxBytes: Int = byteLimit) throws -> GeminiPage {
         var bytes = output
         let fields = (0..<4).compactMap { _ -> String? in
             guard let separator = bytes.lastIndex(of: 10) else { return nil }
@@ -315,7 +335,7 @@ enum GeminiRegionProbe {
         case 63: throw URLError(.dataLengthExceedsMaximum)
         default: throw URLError(.networkConnectionLost)
         }
-        guard bytes.count <= byteLimit else { throw URLError(.dataLengthExceedsMaximum) }
+        guard bytes.count <= maxBytes else { throw URLError(.dataLengthExceedsMaximum) }
         guard fields.count == 4, let finalURL = URL(string: fields[1]), finalURL.host != nil,
               let status = Int(fields[3]), (100...599).contains(status) else {
             throw URLError(.cannotParseResponse)

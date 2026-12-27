@@ -790,8 +790,9 @@
 "ui.groups.timeouts" = "Repeated timeouts (%d)";
 "ui.groups.saved" = "Group changes saved and applied.";
 "ui.network_checks.title" = "Network Checks";
-"ui.network_checks.current" = "Current Network";
+"ui.network_checks.current" = "Current";
 "ui.network_checks.batch" = "Batch Unlock";
+"ui.network_checks.ip_quality" = "IP Quality";
 "ui.network_checks.find_nodes" = "Find available nodes";
 "ui.network_checks.busy" = "A batch check is running for another service. Wait for it to finish or stop it first.";
 "ui.sites.route" = "Test via group";
@@ -990,6 +991,45 @@
 "ui.batch_unlock.error.binary_unavailable" = "No executable local mihomo core binary was found.";
 "ui.batch_unlock.error.stalled" = "No results for 90 seconds. The temporary check was stopped. Check your connection before retrying.";
 "ui.batch_unlock.error.startup_failed" = "Failed to start probe core: %@";
+"ui.batch_unlock.error.route_selection_mismatch" = "The temporary core could not restore the current selector routes. Refresh groups and providers, then retry.";
+
+// Batch IP quality check
+"ui.batch_ip_quality.menu_action" = "Batch IP Quality Check…";
+"ui.batch_ip_quality.include_ipv6" = "Check IPv6";
+"ui.batch_ip_quality.concurrency" = "Concurrency";
+"ui.batch_ip_quality.concurrency_warning" = "Higher concurrency can cause rate limits or timeouts when nodes share an exit IP.";
+"ui.batch_ip_quality.batch_time" = "Batch started %@";
+"ui.batch_ip_quality.note" = "Checks nodes concurrently in an isolated temporary core using IPPure with automatic IPQuery fallback, leaving active connections untouched.";
+"ui.batch_ip_quality.error.remote_unsupported" = "Batch IP quality checks require a local temporary mihomo core and are unavailable for remote machines.";
+"ui.batch_ip_quality.retry_failed" = "Retry failed (%d)";
+"ui.batch_ip_quality.no_destination" = "No manual selector group can directly apply these nodes. Copy the low-risk list instead.";
+"ui.batch_ip_quality.copy_clean" = "Copy low-risk (%d)";
+"ui.batch_ip_quality.copied_log" = "Copied low-risk IP quality node list (%d nodes)";
+"ui.batch_ip_quality.copied_banner" = "Low-risk IP nodes (%d)";
+"ui.batch_ip_quality.filter.low_risk" = "Low Risk";
+"ui.batch_ip_quality.filter.residential" = "Residential";
+"ui.batch_ip_quality.filter.native" = "Native";
+"ui.batch_ip_quality.filter.elevated_risk" = "Elevated";
+"ui.batch_ip_quality.filter.failed" = "Failed";
+"ui.batch_ip_quality.search_placeholder" = "Filter by node, IP, country, or ASN";
+"ui.batch_ip_quality.tier.veryClean" = "Very Clean";
+"ui.batch_ip_quality.tier.low" = "Low Risk";
+"ui.batch_ip_quality.tier.moderate" = "Medium Risk";
+"ui.batch_ip_quality.tier.high" = "High Risk";
+"ui.batch_ip_quality.tier.unknown" = "Unknown";
+"ui.batch_ip_quality.score_badge" = "%d · %@";
+"ui.batch_ip_quality.shared_ip" = "Shared ×%d";
+"ui.batch_ip_quality.shared_ip_hint" = "%d nodes in this batch share this primary exit IP";
+"ui.batch_ip_quality.tooltip_score" = "Risk score: %d/100 (%@)";
+"ui.batch_ip_quality.source_hint" = "Source: %@";
+"ui.batch_ip_quality.score_source" = "Score source: %@";
+"ui.batch_ip_quality.fallback_hint" = "IPPure %@; fell back to %@";
+"ui.batch_ip_quality.cached_badge" = "%@ Cache";
+"ui.batch_ip_quality.cached_hint" = "IPPure %@; exit confirmed by %@, reused %@ cache";
+"ui.batch_ip_quality.secondary_failure" = "IPQuery fallback: %@";
+"ui.batch_ip_quality.failure.rate_limited" = "Rate limited (429)";
+"ui.batch_ip_quality.failure.blocked" = "Blocked (403)";
+"ui.batch_ip_quality.failure.route_mismatch" = "Expected route not confirmed";
 
 /* Traffic statistics */
 "ui.traffic_stats.title" = "Traffic Statistics";

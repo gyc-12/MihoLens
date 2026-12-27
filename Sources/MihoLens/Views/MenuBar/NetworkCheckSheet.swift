@@ -5,13 +5,14 @@ private typealias T = MenuBarLayoutTokens
 enum NetworkCheckContext: Hashable, Identifiable {
     case current
     case batch(BatchUnlockSource)
+    case ipQuality(BatchUnlockSource)
 
     var id: Self { self }
 }
 
 struct NetworkCheckSession {
     enum Tab: Hashable {
-        case current, batch
+        case current, batch, ipQuality
     }
 
     let initialSource: BatchUnlockSource?
@@ -21,6 +22,11 @@ struct NetworkCheckSession {
     private(set) var openedTabs: Set<Tab>
     var target: BatchAIUnlockTarget = .geminiAndGoogle
     var isBatchRunning = false
+    var isIPQualityRunning = false
+
+    var isAnyBatchRunning: Bool {
+        self.isBatchRunning || self.isIPQualityRunning
+    }
 
     init(context: NetworkCheckContext) {
         switch context {
@@ -30,6 +36,9 @@ struct NetworkCheckSession {
         case let .batch(source):
             self.initialSource = source
             self.tab = .batch
+        case let .ipQuality(source):
+            self.initialSource = source
+            self.tab = .ipQuality
         }
         self.openedTabs = [self.tab]
     }
@@ -61,7 +70,7 @@ extension ReachabilitySite {
 }
 
 struct NetworkCheckSheet: TranslatingView {
-    static let width: CGFloat = 520
+    static let width: CGFloat = 560
     @EnvironmentObject var appViewModel: AppViewModel
     @State private var session: NetworkCheckSession
 
@@ -76,13 +85,14 @@ struct NetworkCheckSheet: TranslatingView {
                 Text(self.tr("ui.network_checks.title"))
                     .font(.app(size: T.FontSize.title3, weight: .semibold))
                 Spacer(minLength: 0)
-                if self.session.isBatchRunning {
+                if self.session.isAnyBatchRunning {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel(self.tr("ui.batch_unlock.status.checking"))
                 }
                 Picker(self.tr("ui.network_checks.title"), selection: self.$session.tab) {
                     Text(self.tr("ui.network_checks.current")).tag(NetworkCheckSession.Tab.current)
                     Text(self.tr("ui.network_checks.batch")).tag(NetworkCheckSession.Tab.batch)
+                    Text(self.tr("ui.network_checks.ip_quality")).tag(NetworkCheckSession.Tab.ipQuality)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -99,6 +109,12 @@ struct NetworkCheckSheet: TranslatingView {
                     BatchAIUnlockView(initialSource: self.session.initialSource,
                                       target: self.$session.target, isRunning: self.$session.isBatchRunning)
                         .networkCheckPage(active: self.session.tab == .batch)
+                }
+                if self.session.openedTabs.contains(.ipQuality) {
+                    BatchIPQualityView(
+                        initialSource: self.session.initialSource ?? self.appViewModel.ipQualityHistory.lastSource,
+                        isRunning: self.$session.isIPQualityRunning)
+                        .networkCheckPage(active: self.session.tab == .ipQuality)
                 }
             }
         }

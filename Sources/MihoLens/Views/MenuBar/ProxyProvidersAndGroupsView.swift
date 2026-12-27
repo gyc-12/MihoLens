@@ -237,6 +237,9 @@ extension ProxyTabView {
             items.append(.action(tr("ui.batch_unlock.menu_action"), symbol: "sparkles") {
                 model.networkCheckContext = .batch(.provider(name))
             })
+            items.append(.action(tr("ui.batch_ip_quality.menu_action"), symbol: "checkmark.shield") {
+                model.networkCheckContext = .ipQuality(.provider(name))
+            })
         }
 
         if entry != nil {
@@ -534,6 +537,9 @@ extension ProxyTabView {
             },
             .action(tr("ui.batch_unlock.menu_action"), symbol: "sparkles") {
                 model.networkCheckContext = .batch(.group(group.name))
+            },
+            .action(tr("ui.batch_ip_quality.menu_action"), symbol: "checkmark.shield") {
+                model.networkCheckContext = .ipQuality(.group(group.name))
             },
             .action(tr("ui.diagnostics.group_details"), symbol: "info.circle") {
                 model.proxyGroupDetailName = group.name

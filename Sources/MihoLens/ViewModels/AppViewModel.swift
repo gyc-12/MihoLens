@@ -122,7 +122,10 @@ final class AppViewModel: ObservableObject {
     @Published var networkCheckContext: NetworkCheckContext?
     @Published var customHealthcheckURL: String = ""
     @Published var appliedProviderConfig: AppliedProviderConfig?
-    var proxyProviderPresentationGeneration = 0
+    var ipQualityHistory = BatchIPQualityHistory()
+    var proxyProviderPresentationGeneration = 0 {
+        didSet { self.ipQualityHistory = BatchIPQualityHistory() }
+    }
     var pendingSelections: [String: UUID] = [:]
     var isProxyProviderSaving = false
     @Published var nativeRuleDocument: NativeRuleDocument? {

@@ -8,7 +8,8 @@ import Testing
 final class DiagnosticsTestCore: MihomoControlling, @unchecked Sendable {
     var status: CoreLifecycleStatus { .running(pid: 12345) }
     var isRunning: Bool { true }
-    var detectedBinaryPath: String? { nil }
+    let detectedBinaryPath: String?
+    init(detectedBinaryPath: String? = nil) { self.detectedBinaryPath = detectedBinaryPath }
     func validateConfigAsync(configPath: String) async throws {}
     func startAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus { self.status }
     func restartAsync(configPath: String, controller: String) async throws -> CoreLifecycleStatus { self.status }

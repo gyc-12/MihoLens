@@ -8,6 +8,34 @@ import Testing
 @MainActor
 struct NativePanelVisualTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderCachedIPQualityForVisualReview() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore(detectedBinaryPath: "/fixture/mihomo"))
+        defer { environment.model.cancelPolling(); environment.clean() }
+        try self.populate(environment)
+        let model = environment.model
+        let group = try #require(model.proxyGroups.first { $0.name == "OpenAI" })
+        let selection = BatchUnlockCandidateBuilder.candidates(from: group.all, timedOutNodes: ["Timeout"], skipTimedOut: true)
+        let run = BatchIPQualityRun(model: model, source: .group(group.name), selection: selection, skipTimedOut: true, includeIPv6: false)
+        let report = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.5","countryCode":"HK","fraudScore":9}"#.utf8)))
+        let rows = selection.nodes.enumerated().map { index, name in
+            BatchIPQualityNodeItem(nodeName: name, orderIndex: index, status: index == 0
+                ? .completed(report: report, elapsedMs: 123) : .failed(reason: .timeout, elapsedMs: 6000))
+        }
+        model.ipQualityHistory.save(rows, for: run)
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+                model.defaults.set(scheme == .light ? 4 : 8, forKey: "miholens.ip_quality.concurrency")
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group(group.name))), model: model,
+                                size: CGSize(width: NetworkCheckSheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight),
+                                scheme: scheme, path: root.appendingPathComponent("cached-\(language.rawValue)-\(appearance).png"))
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
     func renderGroupRegionPresetsForVisualReview() throws {
         let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
         let directory = root.appendingPathComponent("group-region-presets")
@@ -367,6 +395,8 @@ struct NativePanelVisualTests {
                                 scheme: scheme, path: directory.appendingPathComponent("sheet-site-checks-\(suffix)"))
                 try self.render(NetworkCheckSheet(context: .batch(.group("OpenAI"))), model: model, size: checkSize,
                                 scheme: scheme, path: directory.appendingPathComponent("sheet-batch-unlock-\(suffix)"))
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group("OpenAI"))), model: model, size: checkSize,
+                                scheme: scheme, path: directory.appendingPathComponent("sheet-batch-ip-quality-\(suffix)"))
                 for operation in [ProxyProviderEditorContext.Operation.add, .edit, .enable, .disable, .delete] {
                     let entry = operation == .add ? nil : providerDocument.entries.first { $0.enabled == (operation != .enable) }
                     let context = ProxyProviderEditorContext(document: providerDocument, operation: operation, entry: entry,

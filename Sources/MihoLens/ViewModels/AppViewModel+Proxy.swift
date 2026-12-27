@@ -560,6 +560,15 @@ extension AppViewModel {
             bannerDetail: tr("ui.batch_unlock.copied_banner", label, nodes.count))
     }
 
+    func copyIPQualityNodes(_ nodes: [String]) {
+        guard !nodes.isEmpty else { return }
+        let payload = nodes.joined(separator: "\n")
+        self.copyAndLog(
+            payload,
+            message: tr("ui.batch_ip_quality.copied_log", nodes.count),
+            bannerDetail: tr("ui.batch_ip_quality.copied_banner", nodes.count))
+    }
+
     var batchAIUnlockUnavailableReasonKey: String? {
         if self.isRemoteTarget {
             return "ui.batch_unlock.error.remote_unsupported"
@@ -592,6 +601,11 @@ extension AppViewModel {
             group.now.map { (group.name, $0) }
         })
         return (BatchAIUnlockProbe(binary: binary, home: home), configData, selectedNodes)
+    }
+
+    func makeBatchIPQualityContext() throws -> (probe: BatchIPQualityProbe, configData: Data, selectedNodes: [String: String]) {
+        let base = try self.makeBatchAIUnlockContext()
+        return (BatchIPQualityProbe(binary: base.probe.binary, home: base.probe.home), base.configData, base.selectedNodes)
     }
 
     func copyTextToPasteboard(_ text: String) {
