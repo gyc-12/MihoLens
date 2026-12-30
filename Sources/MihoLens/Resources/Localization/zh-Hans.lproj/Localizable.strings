@@ -999,7 +999,7 @@
 "ui.batch_ip_quality.concurrency" = "并发数";
 "ui.batch_ip_quality.concurrency_warning" = "多个节点共用出口时，高并发可能导致限流或超时。";
 "ui.batch_ip_quality.batch_time" = "本批检测时间 %@";
-"ui.batch_ip_quality.note" = "使用独立临时内核并发检测，主源 IPPure、限流自动降级 IPQuery，不影响当前节点与连接。";
+"ui.batch_ip_quality.note" = "使用独立临时内核并发检测，以 api.ipify.org 核验落地出口，主源 IPPure、分流或限流自动按目标 IP 降级 IPQuery，不影响当前节点与连接。";
 "ui.batch_ip_quality.error.remote_unsupported" = "批量 IP 质量检测依赖本地临时内核，远程托管模式暂不支持。";
 "ui.batch_ip_quality.retry_failed" = "仅复测失败 (%d)";
 "ui.batch_ip_quality.no_destination" = "没有可直接选用这些节点的手动组，可复制低风险节点列表。";
@@ -1026,6 +1026,9 @@
 "ui.batch_ip_quality.fallback_hint" = "IPPure %@，已自动降级到 %@";
 "ui.batch_ip_quality.cached_badge" = "%@ 缓存";
 "ui.batch_ip_quality.cached_hint" = "IPPure %@；由 %@ 确认当前出口，复用 %@ 缓存";
+"ui.batch_ip_quality.cached_split_hint" = "由 %@ 确认落地出口，复用 %@ 缓存";
+"ui.batch_ip_quality.split_egress" = "分流出口";
+"ui.batch_ip_quality.split_egress_hint" = "检测到服务端分流：api.ipify.org 落地出口 %@，IPPure 观测到另一出口 %@";
 "ui.batch_ip_quality.secondary_failure" = "备用源 IPQuery：%@";
 "ui.batch_ip_quality.failure.rate_limited" = "被限流 (429)";
 "ui.batch_ip_quality.failure.blocked" = "风控拦截 (403)";

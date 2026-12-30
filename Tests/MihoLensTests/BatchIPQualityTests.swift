@@ -253,10 +253,14 @@ struct BatchIPQualityTests {
         try await probe.run(configData: fixture, nodes: ["Outer"], selectedNodes: ["Outer": "Nested", "Nested": "B"],
             includeIPv6: false, fetch: { _, target, _ in
                 await accepted.called()
+                if target == BatchIPQualityProbe.ipv4EchoURL {
+                    return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
+                        html: #"{"ip":"192.0.2.80"}"#)
+                }
                 return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
                     html: #"{"ip":"192.0.2.80","isResidential":true,"fraudScore":5}"#)
             }, onEvent: { await accepted.event($0) })
-        #expect(await accepted.calls == 1)
+        #expect(await accepted.calls == 2)
         #expect(await accepted.success == 1)
 
         let rejected = Recorder()
@@ -283,22 +287,29 @@ struct BatchIPQualityTests {
         let withV6 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: true) { usedProxy, target, timeout in
             #expect(usedProxy == proxy)
             await withV6Recorder.add(target, timeout)
-            if target == BatchIPQualityProbe.ipPureURL {
+            switch target {
+            case BatchIPQualityProbe.ipPureURL:
                 return GeminiPage(
                     url: URL(string: target)!,
                     status: 200,
                     contentType: "application/json",
                     html: #"{"ip":"192.0.2.1","asn":2527,"asOrganization":"Sony","countryCode":"JP","fraudScore":8,"isResidential":true,"isBroadcast":false}"#)
-            }
-            if target == BatchIPQualityProbe.ipv6EchoURL {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"192.0.2.1"}"#)
+            case BatchIPQualityProbe.ipv6EchoURL:
                 return GeminiPage(
                     url: URL(string: target)!,
                     status: 200,
                     contentType: "application/json",
                     html: #"{"ip":"2001:db8::1"}"#)
+            default:
+                Issue.record("Unexpected target: \(target)")
+                throw URLError(.badURL)
             }
-            Issue.record("Unexpected target: \(target)")
-            throw URLError(.badURL)
         }
         guard case let .succeeded(report) = withV6 else {
             Issue.record("Expected succeeded report")
@@ -307,14 +318,22 @@ struct BatchIPQualityTests {
         #expect(report.primaryIP == "192.0.2.1")
         #expect(report.ipv4 == "192.0.2.1")
         #expect(report.ipv6 == "2001:db8::1")
+        #expect(report.alternateEgressIP == nil)
         #expect(report.source == .ipPure && report.purityTier == .veryClean)
         let calledWithV6 = await withV6Recorder.targets
-        #expect(Set(calledWithV6.map(\.0)) == [BatchIPQualityProbe.ipPureURL, BatchIPQualityProbe.ipv6EchoURL])
+        #expect(Set(calledWithV6.map(\.0)) == [
+            BatchIPQualityProbe.ipPureURL,
+            BatchIPQualityProbe.ipv4EchoURL,
+            BatchIPQualityProbe.ipv6EchoURL,
+        ])
         #expect(calledWithV6.first(where: { $0.0 == BatchIPQualityProbe.ipv6EchoURL })?.1 == BatchIPQualityProbe.ipEchoTimeoutSeconds)
 
         let noV6Recorder = Recorder()
         let withoutV6 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false) { _, target, timeout in
             await noV6Recorder.add(target, timeout)
+            if target == BatchIPQualityProbe.ipv4EchoURL {
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.2"}"#)
+            }
             return GeminiPage(
                 url: URL(string: target)!,
                 status: 200,
@@ -326,7 +345,230 @@ struct BatchIPQualityTests {
             return
         }
         #expect(v4Only.ipv4 == "192.0.2.2" && v4Only.ipv6 == nil)
-        #expect((await noV6Recorder.targets).map(\.0) == [BatchIPQualityProbe.ipPureURL])
+        #expect(Set((await noV6Recorder.targets).map(\.0)) == [BatchIPQualityProbe.ipPureURL, BatchIPQualityProbe.ipv4EchoURL])
+    }
+
+    @Test func checkNodeDetectsResidentialSplitEgressAndQueriesLandingIP() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:59105"))
+        let cache = BatchIPQualityCache()
+        actor URLRecorder {
+            var urls: [String] = []
+            func add(_ url: String) { self.urls.append(url) }
+        }
+        let recorder = URLRecorder()
+
+        // Node 1 (like 799 US-slow): api.ipify.org returns residential IP, while my.ippure.com exits via Cloudflare WARP.
+        let splitNode = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false, cache: cache) { _, target, _ in
+            await recorder.add(target)
+            switch target {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"72.226.98.90"}"#)
+            case BatchIPQualityProbe.ipPureURL:
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"104.28.192.153","asn":13335,"asOrganization":"Cloudflare, Inc.","countryCode":"US","fraudScore":51,"isResidential":false,"isBroadcast":false}"#)
+            case BatchIPQualityProbe.ipQueryURL(for: "72.226.98.90"):
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"72.226.98.90","isp":{"asn":"AS12271","org":"Charter Communications Inc"},"location":{"country":"United States","country_code":"US","city":"New York"},"risk":{"is_mobile":false,"is_vpn":false,"is_tor":false,"is_proxy":false,"is_datacenter":false,"risk_score":0}}"#)
+            case BatchIPQualityProbe.ipWhoIsURL(for: "72.226.98.90"):
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"72.226.98.90","success":true,"connection":{"asn":12271,"org":"Charter Communications Inc","type":"isp"}}"#)
+            default:
+                Issue.record("Unexpected target: \(target)")
+                throw URLError(.badURL)
+            }
+        }
+        guard case let .succeeded(splitReport) = splitNode else {
+            Issue.record("Split-egress node should resolve via IPQuery for landing IP")
+            return
+        }
+        #expect(splitReport.primaryIP == "72.226.98.90" && splitReport.ipv4 == "72.226.98.90")
+        #expect(splitReport.alternateEgressIP == "104.28.192.153")
+        #expect(splitReport.asnNumber == "AS12271" && splitReport.asnOrg == "Charter Communications Inc")
+        #expect(splitReport.fraudScore == 0 && splitReport.purityTier == .veryClean)
+        #expect(splitReport.ipType == .residential)
+        #expect(BatchIPQualityFilter.residential.matches(.completed(report: splitReport, elapsedMs: 100)))
+        #expect(splitReport.source == .ipQuery && splitReport.fallbackReason == nil)
+        #expect(await recorder.urls.contains(BatchIPQualityProbe.ipQueryURL(for: "72.226.98.90")))
+        #expect(await recorder.urls.contains(BatchIPQualityProbe.ipWhoIsURL(for: "72.226.98.90")))
+        #expect(!(await recorder.urls.contains(BatchIPQualityProbe.ipQuerySelfURL)))
+
+        // Node 2 (like 799 US-F02): IPPure times out, api.ipify.org returns the same 72.226.98.90 -> hits batch cache without leaking alternateEgressIP or re-querying ipwho.is.
+        let siblingRecorder = URLRecorder()
+        let sibling = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false, cache: cache) { _, target, _ in
+            await siblingRecorder.add(target)
+            switch target {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"72.226.98.90"}"#)
+            case BatchIPQualityProbe.ipPureURL:
+                throw URLError(.timedOut)
+            default:
+                Issue.record("Should hit cache instead of calling \(target)")
+                throw URLError(.badURL)
+            }
+        }
+        guard case let .succeeded(siblingReport) = sibling else {
+            Issue.record("Sibling node sharing landing IP should reuse batch cache")
+            return
+        }
+        #expect(siblingReport.primaryIP == "72.226.98.90" && siblingReport.asnNumber == "AS12271")
+        #expect(siblingReport.ipType == .residential)
+        #expect(siblingReport.alternateEgressIP == nil)
+        #expect(siblingReport.cacheLookup == .ipv4Echo && siblingReport.fallbackReason == .timeout)
+
+        // Node 3: split-egress where IPQuery by-IP times out or returns mismatched IP -> never adopts WARP IPPure result; keeps landing IP on failure.
+        let splitFailure = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false, cache: BatchIPQualityCache()) { _, target, _ in
+            switch target {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"76.183.157.164"}"#)
+            case BatchIPQualityProbe.ipPureURL:
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"104.28.192.155","asn":13335,"asOrganization":"Cloudflare, Inc.","countryCode":"US","fraudScore":49,"isResidential":false,"isBroadcast":false}"#)
+            case BatchIPQualityProbe.ipQueryURL(for: "76.183.157.164"):
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"104.28.192.155","risk":{"risk_score":0}}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        #expect(splitFailure == .failed(reason: .invalidResponse, detectedIP: "76.183.157.164", ipv6: nil))
+
+        // Search matches both alternateEgressIP on completed rows and detectedIP on failed rows.
+        let splitItem = BatchIPQualityNodeItem(nodeName: "US-slow", orderIndex: 0, status: .completed(report: splitReport, elapsedMs: 100))
+        let failedItem = BatchIPQualityNodeItem(nodeName: "US-F03", orderIndex: 1, status: .failed(reason: .timeout, detectedIP: "76.183.157.164", ipv6: nil, elapsedMs: 100))
+        #expect(BatchIPQualityCandidateBuilder.matchesSearch(splitItem, query: "104.28.192.153"))
+        #expect(BatchIPQualityCandidateBuilder.matchesSearch(splitItem, query: "72.226.98.90"))
+        #expect(BatchIPQualityCandidateBuilder.matchesSearch(failedItem, query: "76.183.157.164"))
+    }
+
+    @Test func parseIPWhoIsTypeAndEnrichmentHandleTypesAndFallback() async throws {
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"172.248.44.135","success":true,"connection":{"type":"isp"}}"#.utf8),
+            expectedIP: "172.248.44.135") == .residential)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"34.94.145.30","success":true,"connection":{"type":"hosting"}}"#.utf8),
+            expectedIP: "34.94.145.30") == .hosting)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"17.253.144.10","success":true,"connection":{"type":"business"}}"#.utf8),
+            expectedIP: "17.253.144.10") == .business)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"18.9.22.69","success":true,"connection":{"type":"education"}}"#.utf8),
+            expectedIP: "18.9.22.69") == .education)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"2001:0DB8::1","success":true,"connection":{"type":"isp"}}"#.utf8),
+            expectedIP: "2001:db8::1") == .residential)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"172.248.44.135","success":true,"connection":{"type":"government"}}"#.utf8),
+            expectedIP: "172.248.44.135") == nil)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"172.248.44.135","success":false,"message":"rate limited"}"#.utf8),
+            expectedIP: "172.248.44.135") == nil)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"104.28.192.153","success":true,"connection":{"type":"isp"}}"#.utf8),
+            expectedIP: "172.248.44.135") == nil)
+
+        let proxy = try #require(URL(string: "http://127.0.0.1:59106"))
+
+        // Hosting from IPQuery skips ipwho.is completely.
+        let hostingOutcome = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false) { _, target, _ in
+            switch target {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"34.94.145.30"}"#)
+            case BatchIPQualityProbe.ipPureURL:
+                return GeminiPage(url: URL(string: target)!, status: 429, contentType: "text/plain", html: "429")
+            case BatchIPQualityProbe.ipQueryURL(for: "34.94.145.30"):
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"34.94.145.30","isp":{"asn":"AS396982","org":"Google LLC"},"location":{"country_code":"US"},"risk":{"is_datacenter":true,"risk_score":0}}"#)
+            default:
+                Issue.record("Should not call \(target) when IPQuery already classified hosting")
+                throw URLError(.badURL)
+            }
+        }
+        guard case let .succeeded(hostingReport) = hostingOutcome else {
+            Issue.record("Expected hosting report")
+            return
+        }
+        #expect(hostingReport.ipType == .hosting && hostingReport.riskFlags.contains(.datacenter))
+
+        // ipwho.is failure degrades silently to .unknown without failing the node; hosting enrichment adds .datacenter.
+        let timeoutOutcome = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false) { _, target, _ in
+            switch target {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                throw URLError(.timedOut)
+            case BatchIPQualityProbe.ipPureURL:
+                return GeminiPage(url: URL(string: target)!, status: 429, contentType: "text/plain", html: "429")
+            case BatchIPQualityProbe.ipQuerySelfURL:
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"198.51.100.21","isp":{"asn":"AS64501","org":"Example Corp"},"location":{"country_code":"US"},"risk":{"is_datacenter":false,"risk_score":5}}"#)
+            case BatchIPQualityProbe.ipWhoIsURL(for: "198.51.100.21"):
+                throw URLError(.timedOut)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        guard case let .succeeded(timeoutReport) = timeoutOutcome else {
+            Issue.record("ipwho.is timeout should not fail IPQuery report")
+            return
+        }
+        #expect(timeoutReport.primaryIP == "198.51.100.21" && timeoutReport.ipType == .unknown)
+
+        let businessOutcome = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false) { _, target, _ in
+            switch target {
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"17.253.144.10"}"#)
+            case BatchIPQualityProbe.ipPureURL:
+                return GeminiPage(url: URL(string: target)!, status: 429, contentType: "text/plain", html: "429")
+            case BatchIPQualityProbe.ipQueryURL(for: "17.253.144.10"):
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"17.253.144.10","isp":{"asn":"AS714","org":"Apple Inc."},"location":{"country_code":"US"},"risk":{"is_datacenter":false,"risk_score":0}}"#)
+            case BatchIPQualityProbe.ipWhoIsURL(for: "17.253.144.10"):
+                return GeminiPage(
+                    url: URL(string: target)!,
+                    status: 200,
+                    contentType: "application/json",
+                    html: #"{"ip":"17.253.144.10","success":true,"connection":{"type":"business"}}"#)
+            default:
+                throw URLError(.badURL)
+            }
+        }
+        guard case let .succeeded(businessReport) = businessOutcome else {
+            Issue.record("Expected business report")
+            return
+        }
+        #expect(businessReport.ipType == .business)
+        #expect(!BatchIPQualityFilter.residential.matches(.completed(report: businessReport, elapsedMs: 10)))
+
+        // Cache preserves enriched IPQuery type against a later un-enriched IPQuery write for the same IP.
+        let cache = BatchIPQualityCache()
+        let plain = try #require(BatchIPQualityProbe.parseIPQuery(Data(
+            #"{"ip":"172.248.44.135","risk":{"is_datacenter":false,"risk_score":0}}"#.utf8)))
+        let enriched = plain.withEnrichedIPType(.residential)
+        await cache.store(enriched)
+        await cache.store(plain)
+        #expect(await cache.cachedReport(for: "172.248.44.135")?.ipType == .residential)
     }
 
     @Test func checkNodeFallsBackToIPQueryAndReusesBatchIPPureCacheWithoutBleedingIPv6() async throws {
@@ -335,14 +577,18 @@ struct BatchIPQualityTests {
 
         // Node 1 succeeds on IPPure with IPv6.
         let node1 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: true, cache: cache) { _, target, _ in
-            if target == BatchIPQualityProbe.ipPureURL {
+            switch target {
+            case BatchIPQualityProbe.ipPureURL:
                 return GeminiPage(
                     url: URL(string: target)!,
                     status: 200,
                     contentType: "application/json",
                     html: #"{"ip":"192.0.2.50","asn":64500,"asOrganization":"Example ISP","countryCode":"JP","fraudScore":10,"isResidential":true,"isBroadcast":false}"#)
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.50"}"#)
+            default:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"2001:db8::a"}"#)
             }
-            return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"2001:db8::a"}"#)
         }
         guard case let .succeeded(report1) = node1 else {
             Issue.record("Node 1 should succeed")
@@ -350,11 +596,14 @@ struct BatchIPQualityTests {
         }
         #expect(report1.ipv6 == "2001:db8::a")
 
-        // Node 2 gets 429 on IPPure, falls back to IPQuery with the same IP and no IPv6; should reuse cached IPPure and merge VPN flag without inheriting Node 1's IPv6.
+        // Node 2 gets 429 on IPPure and timeout on api.ipify.org, falls back to self IPQuery with the same IP and no IPv6;
+        // should reuse cached IPPure and merge VPN flag without inheriting Node 1's IPv6.
         let node2 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: true, cache: cache) { _, target, _ in
             switch target {
             case BatchIPQualityProbe.ipPureURL:
                 return GeminiPage(url: URL(string: target)!, status: 429, contentType: "text/plain", html: "Too Many Requests")
+            case BatchIPQualityProbe.ipv4EchoURL:
+                throw URLError(.timedOut)
             case BatchIPQualityProbe.ipQuerySelfURL:
                 return GeminiPage(
                     url: URL(string: target)!,
@@ -378,14 +627,15 @@ struct BatchIPQualityTests {
         #expect(report2.riskFlags.contains(.vpn))
         #expect(report2.ipv6 == nil)
 
-        // Node 3 gets 429 on BOTH IPPure and IPQuery, then resolves shared IP via api4.ipify.org and hits batch cache.
+        // Node 3 gets 429 on IPPure, resolves shared IP via api.ipify.org and hits batch cache immediately without calling IPQuery.
         let node3 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false, cache: cache) { _, target, _ in
             switch target {
-            case BatchIPQualityProbe.ipPureURL, BatchIPQualityProbe.ipQuerySelfURL:
+            case BatchIPQualityProbe.ipPureURL:
                 return GeminiPage(url: URL(string: target)!, status: 429, contentType: "text/plain", html: "Rate limited")
             case BatchIPQualityProbe.ipv4EchoURL:
                 return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.50"}"#)
             default:
+                Issue.record("Should not call \(target) when cache hits")
                 throw URLError(.badURL)
             }
         }
@@ -395,17 +645,19 @@ struct BatchIPQualityTests {
         }
         #expect(report3.primaryIP == "192.0.2.50" && report3.source == .ipPure && report3.fraudScore == 10)
         #expect(report3.cacheLookup == .ipv4Echo && report3.fallbackReason == .rateLimited)
-        #expect(report3.secondaryFailure == .rateLimited)
+        #expect(report3.secondaryFailure == nil)
         let persistentCache = await cache.cachedReport(for: "192.0.2.50")
         #expect(persistentCache?.fallbackReason == nil && persistentCache?.cacheLookup == nil)
         #expect(persistentCache?.secondaryFailure == nil && persistentCache?.ipv6 == nil)
 
-        // Node 4 gets 403 Cloudflare block on IPPure and succeeds on IPQuery for a brand-new IP.
+        // Node 4 gets 403 Cloudflare block on IPPure and queries IPQuery by api.ipify.org IP for a brand-new IP.
         let node4 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false, cache: cache) { _, target, _ in
             switch target {
             case BatchIPQualityProbe.ipPureURL:
                 return GeminiPage(url: URL(string: target)!, status: 403, contentType: "text/html", html: "<html>Just a moment...</html>")
-            case BatchIPQualityProbe.ipQuerySelfURL:
+            case BatchIPQualityProbe.ipv4EchoURL:
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"198.51.100.88"}"#)
+            case BatchIPQualityProbe.ipQueryURL(for: "198.51.100.88"):
                 return GeminiPage(
                     url: URL(string: target)!,
                     status: 200,
@@ -422,10 +674,10 @@ struct BatchIPQualityTests {
         #expect(report4.source == .ipQuery && report4.fallbackReason == .blocked)
         #expect(report4.fraudScore == 52 && report4.purityTier == .moderate && report4.ipOrigin == .unknown)
 
-        // Node 5 fails on both IPPure (429) and IPQuery (429) with an unseen IP -> reports rateLimited and keeps IPv6 if present.
+        // Node 5 fails on both IPPure (429) and IPQuery by-IP (429) with an unseen IP -> reports rateLimited and keeps both landing IP and IPv6.
         let node5 = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: true, cache: cache) { _, target, _ in
             switch target {
-            case BatchIPQualityProbe.ipPureURL, BatchIPQualityProbe.ipQuerySelfURL:
+            case BatchIPQualityProbe.ipPureURL, BatchIPQualityProbe.ipQueryURL(for: "203.0.113.99"):
                 return GeminiPage(url: URL(string: target)!, status: 429, contentType: "text/plain", html: "429")
             case BatchIPQualityProbe.ipv4EchoURL:
                 return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"203.0.113.99"}"#)
@@ -435,13 +687,13 @@ struct BatchIPQualityTests {
                 throw URLError(.badURL)
             }
         }
-        #expect(node5 == .failed(reason: .rateLimited, ipv6: "2001:db8::99"))
+        #expect(node5 == .failed(reason: .rateLimited, detectedIP: "203.0.113.99", ipv6: "2001:db8::99"))
     }
 
     @Test func checkNodeHandlesIPv6PrimaryAndProxyFatalFailFast() async throws {
         let proxy = try #require(URL(string: "http://127.0.0.1:59102"))
 
-        // Dual-stack node where IPPure sees IPv6 -> also resolves IPv4 via api4.ipify.org.
+        // Dual-stack node where IPPure sees IPv6 and parallel api.ipify.org returns IPv4 -> keeps IPPure IPv6 report and populates IPv4.
         let dualV6Primary = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: true) { _, target, _ in
             switch target {
             case BatchIPQualityProbe.ipPureURL:
@@ -465,19 +717,21 @@ struct BatchIPQualityTests {
         #expect(dualReport.primaryIP == "2001:db8::42")
         #expect(dualReport.ipv6 == "2001:db8::42")
         #expect(dualReport.ipv4 == "192.0.2.42")
+        #expect(dualReport.alternateEgressIP == nil)
 
         // Proxy fatal error skips IPQuery fallback immediately.
-        actor CallCounter {
-            var count = 0
-            func inc() { self.count += 1 }
+        actor TargetTracker {
+            var targets: [String] = []
+            func add(_ url: String) { self.targets.append(url) }
         }
-        let counter = CallCounter()
-        let fatal = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false) { _, _, _ in
-            await counter.inc()
+        let tracker = TargetTracker()
+        let fatal = await BatchIPQualityProbe.checkNode(proxy: proxy, includeIPv6: false) { _, target, _ in
+            await tracker.add(target)
             throw URLError(.userAuthenticationRequired)
         }
-        #expect(fatal == .failed(reason: .proxyAuthRequired, ipv6: nil))
-        #expect(await counter.count == 1)
+        #expect(fatal == .failed(reason: .proxyAuthRequired, detectedIP: nil, ipv6: nil))
+        let fatalTargets = await tracker.targets
+        #expect(!fatalTargets.contains { $0.contains("ipquery.io") })
     }
 
     @Test func sortingFilteringSearchAndSharedIPCountsWorkAsExpected() {
@@ -737,6 +991,13 @@ struct BatchIPQualityTests {
                         status: 200,
                         contentType: "application/json",
                         html: #"{"ip":"192.0.2.77","asn":2527,"asOrganization":"Sony","countryCode":"JP","fraudScore":9,"isResidential":true,"isBroadcast":false}"#)
+                }
+                if target == BatchIPQualityProbe.ipv4EchoURL {
+                    return GeminiPage(
+                        url: URL(string: target)!,
+                        status: 200,
+                        contentType: "application/json",
+                        html: #"{"ip":"192.0.2.77"}"#)
                 }
                 return GeminiPage(
                     url: URL(string: target)!,

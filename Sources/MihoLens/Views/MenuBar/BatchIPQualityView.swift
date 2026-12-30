@@ -741,8 +741,8 @@ struct BatchIPQualityView: TranslatingView {
                 switch outcome {
                 case let .succeeded(report):
                     self.items[idx].status = .completed(report: report, elapsedMs: elapsedMs)
-                case let .failed(reason, ipv6):
-                    self.items[idx].status = .failed(reason: reason, ipv6: ipv6, elapsedMs: elapsedMs)
+                case let .failed(reason, detectedIP, ipv6):
+                    self.items[idx].status = .failed(reason: reason, detectedIP: detectedIP, ipv6: ipv6, elapsedMs: elapsedMs)
                 }
             }
         }
@@ -832,9 +832,16 @@ private struct BatchIPQualityResultRow: TranslatingView {
                 switch self.item.status {
                 case let .completed(report, _):
                     self.completedDetailView(report)
-                case let .failed(reason, ipv6, _):
+                case let .failed(reason, detectedIP, ipv6, _):
                     HStack(spacing: T.space4) {
                         SemanticTag(text: self.tr(reason.titleKey), tint: self.failureTint(reason), monospaced: false)
+                        if let detectedIP {
+                            Text(verbatim: detectedIP)
+                                .font(.appMono(size: T.FontSize.caption))
+                                .foregroundStyle(self.nativeSecondaryLabel)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                         if let ipv6 {
                             SemanticTag(text: "IPv6", tint: self.nativeTeal, monospaced: true)
                                 .help("IPv6: \(ipv6)")
@@ -977,6 +984,13 @@ private struct BatchIPQualityResultRow: TranslatingView {
                             monospaced: false)
                     }
 
+                    if report.alternateEgressIP != nil {
+                        SemanticTag(
+                            text: self.tr("ui.batch_ip_quality.split_egress"),
+                            tint: self.nativeInfo,
+                            monospaced: false)
+                    }
+
                     if report.cacheLookup != nil {
                         SemanticTag(text: self.tr("ui.batch_ip_quality.cached_badge", report.source.displayName),
                                     tint: self.nativeSecondaryLabel, monospaced: false)
@@ -1017,9 +1031,17 @@ private struct BatchIPQualityResultRow: TranslatingView {
             if self.sharedIPCount > 1 {
                 lines.append(self.tr("ui.batch_ip_quality.shared_ip_hint", self.sharedIPCount))
             }
+            if let alternateEgressIP = report.alternateEgressIP {
+                lines.append(self.tr("ui.batch_ip_quality.split_egress_hint", report.primaryIP, alternateEgressIP))
+            }
             if let cached = report.cacheLookup, let primaryFailure = report.fallbackReason {
                 lines.append(self.tr("ui.batch_ip_quality.cached_hint", self.tr(primaryFailure.titleKey),
                                      cached.displayName, report.source.displayName))
+                if let secondaryFailure = report.secondaryFailure {
+                    lines.append(self.tr("ui.batch_ip_quality.secondary_failure", self.tr(secondaryFailure.titleKey)))
+                }
+            } else if let cached = report.cacheLookup {
+                lines.append(self.tr("ui.batch_ip_quality.cached_split_hint", cached.displayName, report.source.displayName))
                 if let secondaryFailure = report.secondaryFailure {
                     lines.append(self.tr("ui.batch_ip_quality.secondary_failure", self.tr(secondaryFailure.titleKey)))
                 }
@@ -1029,8 +1051,9 @@ private struct BatchIPQualityResultRow: TranslatingView {
                 lines.append(self.tr("ui.batch_ip_quality.source_hint", report.source.displayName))
             }
             return lines.joined(separator: "\n")
-        case let .failed(reason, ipv6, _):
+        case let .failed(reason, detectedIP, ipv6, _):
             var lines = [self.tr(reason.titleKey)]
+            if let detectedIP { lines.append("IPv4 (api.ipify.org): \(detectedIP)") }
             if let ipv6 { lines.append("IPv6: \(ipv6)") }
             return lines.joined(separator: "\n")
         case .pending, .checking:
@@ -1084,7 +1107,7 @@ private struct BatchIPQualityResultRow: TranslatingView {
                     .font(.app(size: T.FontSize.callout, weight: .medium))
                     .foregroundStyle(self.nativeSecondaryLabel)
             }
-        case let .failed(reason, _, _):
+        case let .failed(reason, _, _, _):
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.app(size: T.FontSize.caption, weight: .semibold))
                 .foregroundStyle(self.failureTint(reason))

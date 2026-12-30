@@ -104,6 +104,7 @@ struct NodeIPQualityReport: Equatable, Sendable {
     var cacheLookup: NodeIPQualityCacheLookup? = nil
     var secondaryFailure: NodeIPQualityFailure? = nil
     var scoreSource: NodeIPQualitySource? = nil
+    var alternateEgressIP: String? = nil
 
     var actualScoreSource: NodeIPQualitySource? {
         self.fraudScore == nil ? nil : self.scoreSource ?? self.source
@@ -141,7 +142,43 @@ struct NodeIPQualityReport: Equatable, Sendable {
             fallbackReason: self.fallbackReason,
             cacheLookup: self.cacheLookup,
             secondaryFailure: self.secondaryFailure,
-            scoreSource: self.scoreSource)
+            scoreSource: self.scoreSource,
+            alternateEgressIP: self.alternateEgressIP)
+    }
+
+    func withAlternateEgressIP(_ alternateIP: String?) -> Self {
+        var report = self
+        report.alternateEgressIP = alternateIP
+        return report
+    }
+
+    func withEnrichedIPType(_ type: EgressIPType) -> Self {
+        guard self.ipType == .unknown, type != .unknown else { return self }
+        var combinedFlags = self.riskFlags
+        if type == .hosting, !combinedFlags.contains(.datacenter) {
+            combinedFlags.append(.datacenter)
+        }
+        return Self(
+            primaryIP: self.primaryIP,
+            ipv4: self.ipv4,
+            ipv6: self.ipv6,
+            countryCode: self.countryCode,
+            country: self.country,
+            region: self.region,
+            city: self.city,
+            asnNumber: self.asnNumber,
+            asnOrg: self.asnOrg,
+            fraudScore: self.fraudScore,
+            purityTier: self.purityTier,
+            ipType: type,
+            ipOrigin: self.ipOrigin,
+            riskFlags: combinedFlags,
+            source: self.source,
+            fallbackReason: self.fallbackReason,
+            cacheLookup: self.cacheLookup,
+            secondaryFailure: self.secondaryFailure,
+            scoreSource: self.scoreSource,
+            alternateEgressIP: self.alternateEgressIP)
     }
 
     func merged(withFallback fallback: Self) -> Self {
@@ -203,14 +240,14 @@ struct NodeIPQualityReport: Equatable, Sendable {
 
 enum BatchIPQualityOutcome: Equatable, Sendable {
     case succeeded(NodeIPQualityReport)
-    case failed(reason: NodeIPQualityFailure, ipv6: String? = nil)
+    case failed(reason: NodeIPQualityFailure, detectedIP: String? = nil, ipv6: String? = nil)
 }
 
 enum BatchIPQualityStatus: Equatable, Sendable {
     case pending
     case checking
     case completed(report: NodeIPQualityReport, elapsedMs: Int)
-    case failed(reason: NodeIPQualityFailure, ipv6: String? = nil, elapsedMs: Int)
+    case failed(reason: NodeIPQualityFailure, detectedIP: String? = nil, ipv6: String? = nil, elapsedMs: Int)
 
     var isFinished: Bool {
         switch self {
@@ -236,7 +273,7 @@ enum BatchIPQualityStatus: Equatable, Sendable {
 
     var elapsedMs: Int? {
         switch self {
-        case let .completed(_, ms), let .failed(_, _, ms): ms
+        case let .completed(_, ms), let .failed(_, _, _, ms): ms
         case .pending, .checking: nil
         }
     }
@@ -296,7 +333,7 @@ enum BatchIPQualityFilter: String, CaseIterable, Identifiable, Sendable {
             switch status {
             case let .completed(report, _):
                 return report.ipv6 != nil
-            case let .failed(_, ipv6, _):
+            case let .failed(_, _, ipv6, _):
                 return ipv6 != nil
             case .pending, .checking:
                 return false
@@ -363,6 +400,7 @@ enum BatchIPQualityCandidateBuilder {
                 report.primaryIP,
                 report.ipv4,
                 report.ipv6,
+                report.alternateEgressIP,
                 report.countryCode,
                 report.country,
                 report.region,
@@ -374,8 +412,10 @@ enum BatchIPQualityCandidateBuilder {
             if fields.compactMap({ $0 }).contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) {
                 return true
             }
-        } else if case let .failed(_, ipv6?, _) = item.status, ipv6.localizedCaseInsensitiveContains(trimmed) {
-            return true
+        } else if case let .failed(_, detectedIP, ipv6, _) = item.status {
+            if [detectedIP, ipv6].compactMap({ $0 }).contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) {
+                return true
+            }
         }
         return false
     }
@@ -436,6 +476,10 @@ actor BatchIPQualityCache {
                 self.reportsByIP[normalized.primaryIP] = existing.merged(withFallback: normalized)
                 return
             }
+            if existing.source == normalized.source, existing.ipType != .unknown, normalized.ipType == .unknown {
+                self.reportsByIP[normalized.primaryIP] = existing.merged(withFallback: normalized)
+                return
+            }
         }
         self.reportsByIP[normalized.primaryIP] = normalized
     }
@@ -450,8 +494,17 @@ struct BatchIPQualityProbe: Sendable {
 
     static let ipPureURL = NetworkDiagnosticsProbe.ipPureURL
     static let ipQuerySelfURL = "https://api.ipquery.io/?format=json"
-    static let ipv4EchoURL = "https://api4.ipify.org?format=json"
+    static let ipWhoIsBaseURL = "https://ipwho.is/"
+    static let ipv4EchoURL = NetworkDiagnosticsProbe.ipv4FallbackURL
     static let ipv6EchoURL = NetworkDiagnosticsProbe.ipv6URL
+
+    static func ipQueryURL(for ip: String) -> String {
+        "\(NetworkDiagnosticsProbe.ipQueryBaseURL)\(ip)?format=json"
+    }
+
+    static func ipWhoIsURL(for ip: String) -> String {
+        "\(self.ipWhoIsBaseURL)\(ip)"
+    }
 
     let binary: String
     let home: URL
@@ -526,69 +579,184 @@ struct BatchIPQualityProbe: Sendable {
         cache: BatchIPQualityCache = BatchIPQualityCache(),
         fetch: @escaping @Sendable (URL, String, Int) async throws -> GeminiPage = defaultFetch) async -> BatchIPQualityOutcome
     {
+        async let ipv4AnchorTask = Self.fetchIPv4Anchor(proxy: proxy, fetch: fetch)
+        async let primaryTask = Self.probePrimaryIPPure(proxy: proxy, fetch: fetch)
         async let ipv6Task: String? = includeIPv6
             ? Self.fetchIPv6Address(proxy: proxy, fetch: fetch)
             : nil
 
-        let primaryResult = await Self.probePrimaryIPPure(proxy: proxy, fetch: fetch)
-        var resolvedReport: NodeIPQualityReport?
-        var primaryFailure: NodeIPQualityFailure?
+        let primaryResult = await primaryTask
+        let anchorResult = await ipv4AnchorTask
 
-        switch primaryResult {
-        case let .success(report):
-            await cache.store(report)
-            resolvedReport = report
-        case let .failure(failure):
-            if failure.isProxyFatal {
-                return .failed(reason: failure, ipv6: nil)
-            }
-            primaryFailure = failure
+        if case let .failure(fatal) = primaryResult, fatal.isProxyFatal {
+            return .failed(reason: fatal, detectedIP: nil, ipv6: nil)
+        }
+        if case let .failure(fatal) = anchorResult, fatal.isProxyFatal {
+            return .failed(reason: fatal, detectedIP: nil, ipv6: nil)
         }
 
-        if resolvedReport == nil, !Task.isCancelled {
+        let anchorIPv4: String? = if case let .success(ip) = anchorResult { ip } else { nil }
+
+        switch primaryResult {
+        case let .success(pureReport):
+            await cache.store(pureReport)
+
+            // Residential/whitelist proxies may route api.ipify.org through the residential landing IP
+            // while routing my.ippure.com through a fallback/WARP egress. Detect IPv4 divergence and
+            // evaluate the real landing IP instead of attributing the fallback egress score to this node.
+            if let anchorIPv4, Self.validIPv4(pureReport.primaryIP), pureReport.primaryIP != anchorIPv4 {
+                let splitOutcome = await Self.resolveForTargetIP(
+                    anchorIPv4,
+                    alternateEgressIP: pureReport.primaryIP,
+                    primaryFailure: nil,
+                    proxy: proxy,
+                    cache: cache,
+                    fetch: fetch)
+                let detectedIPv6 = await ipv6Task
+                return Self.attachDualStack(to: splitOutcome, anchorIPv4: anchorIPv4, detectedIPv6: detectedIPv6)
+            }
+
+            let detectedIPv6 = await ipv6Task
+            if Self.validIPv6(pureReport.primaryIP) {
+                return .succeeded(pureReport.withDualStack(ipv4: anchorIPv4, ipv6: pureReport.primaryIP))
+            }
+            return .succeeded(pureReport.withDualStack(ipv4: pureReport.primaryIP, ipv6: detectedIPv6))
+
+        case let .failure(primaryFailure):
+            guard !Task.isCancelled else {
+                return .failed(reason: primaryFailure, detectedIP: anchorIPv4, ipv6: nil)
+            }
+            if let anchorIPv4 {
+                let targetOutcome = await Self.resolveForTargetIP(
+                    anchorIPv4,
+                    alternateEgressIP: nil,
+                    primaryFailure: primaryFailure,
+                    proxy: proxy,
+                    cache: cache,
+                    fetch: fetch)
+                let detectedIPv6 = await ipv6Task
+                return Self.attachDualStack(to: targetOutcome, anchorIPv4: anchorIPv4, detectedIPv6: detectedIPv6)
+            }
+
             let fallbackResult = await Self.probeFallbackIPQuery(
                 proxy: proxy,
+                targetIP: nil,
                 fallbackReason: primaryFailure,
                 fetch: fetch)
             switch fallbackResult {
             case let .success(queryReport):
-                if let cached = await cache.cachedReport(for: queryReport.primaryIP), cached.source == .ipPure {
-                    let merged = cached.merged(withFallback: queryReport)
-                    await cache.store(merged)
-                    resolvedReport = merged.withCacheLookup(.ipQuery, primaryFailure: primaryFailure)
-                } else {
-                    await cache.store(queryReport)
-                    resolvedReport = queryReport
+                let resolved = await Self.finalizeIPQueryReport(
+                    queryReport,
+                    primaryFailure: primaryFailure,
+                    alternateEgressIP: nil,
+                    proxy: proxy,
+                    cache: cache,
+                    fetch: fetch)
+                let detectedIPv6 = await ipv6Task
+                if Self.validIPv6(resolved.primaryIP) {
+                    return .succeeded(resolved.withDualStack(ipv4: nil, ipv6: resolved.primaryIP))
                 }
+                return .succeeded(resolved.withDualStack(ipv4: resolved.primaryIP, ipv6: detectedIPv6))
             case let .failure(fallbackFailure):
                 if fallbackFailure.isProxyFatal {
-                    return .failed(reason: fallbackFailure, ipv6: nil)
+                    return .failed(reason: fallbackFailure, detectedIP: nil, ipv6: nil)
                 }
-                if !Task.isCancelled,
-                   let detectedIPv4 = await Self.fetchIPv4Address(proxy: proxy, fetch: fetch),
-                   let cached = await cache.cachedReport(for: detectedIPv4)
-                {
-                    resolvedReport = cached.withCacheLookup(.ipv4Echo, primaryFailure: primaryFailure,
-                                                               secondaryFailure: fallbackFailure)
-                } else {
-                    let detectedIPv6 = await ipv6Task
-                    let reason = Self.preferredFailure(primary: primaryFailure ?? .unreachable, fallback: fallbackFailure)
-                    return .failed(reason: reason, ipv6: detectedIPv6)
-                }
+                let detectedIPv6 = await ipv6Task
+                let reason = Self.preferredFailure(primary: primaryFailure, fallback: fallbackFailure)
+                return .failed(reason: reason, detectedIP: nil, ipv6: detectedIPv6)
+            }
+        }
+    }
+
+    private static func attachDualStack(
+        to outcome: BatchIPQualityOutcome,
+        anchorIPv4: String,
+        detectedIPv6: String?) -> BatchIPQualityOutcome
+    {
+        switch outcome {
+        case let .succeeded(report):
+            return .succeeded(report.withDualStack(ipv4: anchorIPv4, ipv6: detectedIPv6))
+        case let .failed(reason, detectedIP, _):
+            return .failed(reason: reason, detectedIP: detectedIP ?? anchorIPv4, ipv6: detectedIPv6)
+        }
+    }
+
+    private static func resolveForTargetIP(
+        _ targetIP: String,
+        alternateEgressIP: String?,
+        primaryFailure: NodeIPQualityFailure?,
+        proxy: URL,
+        cache: BatchIPQualityCache,
+        fetch: @Sendable (URL, String, Int) async throws -> GeminiPage) async -> BatchIPQualityOutcome
+    {
+        if let cached = await cache.cachedReport(for: targetIP) {
+            return .succeeded(cached
+                .withCacheLookup(.ipv4Echo, primaryFailure: primaryFailure)
+                .withAlternateEgressIP(alternateEgressIP))
+        }
+
+        let queryResult = await Self.probeFallbackIPQuery(
+            proxy: proxy,
+            targetIP: targetIP,
+            fallbackReason: primaryFailure,
+            fetch: fetch)
+
+        switch queryResult {
+        case let .success(queryReport):
+            let resolved = await Self.finalizeIPQueryReport(
+                queryReport,
+                primaryFailure: primaryFailure,
+                alternateEgressIP: alternateEgressIP,
+                proxy: proxy,
+                cache: cache,
+                fetch: fetch)
+            return .succeeded(resolved)
+
+        case let .failure(fallbackFailure):
+            if fallbackFailure.isProxyFatal {
+                return .failed(reason: fallbackFailure, detectedIP: targetIP, ipv6: nil)
+            }
+            if let cached = await cache.cachedReport(for: targetIP) {
+                return .succeeded(cached
+                    .withCacheLookup(.ipv4Echo, primaryFailure: primaryFailure, secondaryFailure: fallbackFailure)
+                    .withAlternateEgressIP(alternateEgressIP))
+            }
+            let reason = primaryFailure.map { Self.preferredFailure(primary: $0, fallback: fallbackFailure) } ?? fallbackFailure
+            return .failed(reason: reason, detectedIP: targetIP, ipv6: nil)
+        }
+    }
+
+    private static func finalizeIPQueryReport(
+        _ queryReport: NodeIPQualityReport,
+        primaryFailure: NodeIPQualityFailure?,
+        alternateEgressIP: String?,
+        proxy: URL,
+        cache: BatchIPQualityCache,
+        fetch: @Sendable (URL, String, Int) async throws -> GeminiPage) async -> NodeIPQualityReport
+    {
+        if let cached = await cache.cachedReport(for: queryReport.primaryIP) {
+            if cached.source == .ipPure {
+                let merged = cached.merged(withFallback: queryReport)
+                await cache.store(merged)
+                return merged
+                    .withCacheLookup(.ipQuery, primaryFailure: primaryFailure)
+                    .withAlternateEgressIP(alternateEgressIP)
+            }
+            if queryReport.ipType == .unknown, cached.ipType != .unknown {
+                let enriched = queryReport.withEnrichedIPType(cached.ipType)
+                await cache.store(enriched)
+                return enriched.withAlternateEgressIP(alternateEgressIP)
             }
         }
 
-        guard let baseReport = resolvedReport else {
-            let detectedIPv6 = await ipv6Task
-            return .failed(reason: primaryFailure ?? .unreachable, ipv6: detectedIPv6)
+        var resolved = queryReport
+        if resolved.ipType == .unknown,
+           let enrichedType = await Self.fetchIPWhoIsType(for: resolved.primaryIP, proxy: proxy, fetch: fetch)
+        {
+            resolved = resolved.withEnrichedIPType(enrichedType)
         }
-
-        let detectedIPv6 = await ipv6Task
-        if Self.validIPv6(baseReport.primaryIP) {
-            let detectedIPv4 = await Self.fetchIPv4Address(proxy: proxy, fetch: fetch)
-            return .succeeded(baseReport.withDualStack(ipv4: detectedIPv4, ipv6: baseReport.primaryIP))
-        }
-        return .succeeded(baseReport.withDualStack(ipv4: baseReport.primaryIP, ipv6: detectedIPv6))
+        await cache.store(resolved)
+        return resolved.withAlternateEgressIP(alternateEgressIP)
     }
 
     // MARK: - Single Source Probes
@@ -615,23 +783,37 @@ struct BatchIPQualityProbe: Sendable {
 
     private static func probeFallbackIPQuery(
         proxy: URL,
+        targetIP: String?,
         fallbackReason: NodeIPQualityFailure?,
         fetch: @Sendable (URL, String, Int) async throws -> GeminiPage) async -> Result<NodeIPQualityReport, NodeIPQualityFailure>
     {
+        let targetURL = targetIP.map(Self.ipQueryURL(for:)) ?? self.ipQuerySelfURL
         do {
-            let page = try await fetch(proxy, self.ipQuerySelfURL, self.primaryTimeoutSeconds)
+            let page = try await fetch(proxy, targetURL, self.primaryTimeoutSeconds)
             if page.status == 429 { return .failure(.rateLimited) }
             if page.status == 403 { return .failure(.blocked) }
             guard page.status == 200 else {
                 return .failure(self.looksLikeChallenge(page.html) ? .blocked : .invalidResponse)
             }
-            if let report = Self.parseIPQuery(Data(page.html.utf8), fallbackReason: fallbackReason) {
+            if let report = Self.parseIPQuery(Data(page.html.utf8), expectedIP: targetIP, fallbackReason: fallbackReason) {
                 return .success(report)
             }
             return .failure(self.looksLikeChallenge(page.html) ? .blocked : .invalidResponse)
         } catch {
             return .failure(self.classifyError(error))
         }
+    }
+
+    private static func fetchIPWhoIsType(
+        for targetIP: String,
+        proxy: URL,
+        fetch: @Sendable (URL, String, Int) async throws -> GeminiPage) async -> EgressIPType?
+    {
+        guard !Task.isCancelled,
+              let page = try? await fetch(proxy, Self.ipWhoIsURL(for: targetIP), self.ipEchoTimeoutSeconds),
+              page.status == 200
+        else { return nil }
+        return Self.parseIPWhoIsType(Data(page.html.utf8), expectedIP: targetIP)
     }
 
     private static func fetchIPv6Address(
@@ -647,17 +829,21 @@ struct BatchIPQualityProbe: Sendable {
         return ip
     }
 
-    private static func fetchIPv4Address(
+    private static func fetchIPv4Anchor(
         proxy: URL,
-        fetch: @Sendable (URL, String, Int) async throws -> GeminiPage) async -> String?
+        fetch: @Sendable (URL, String, Int) async throws -> GeminiPage) async -> Result<String, NodeIPQualityFailure>
     {
-        guard !Task.isCancelled,
-              let page = try? await fetch(proxy, self.ipv4EchoURL, self.ipEchoTimeoutSeconds),
-              page.status == 200,
-              let ip = Self.parseEchoIP(Data(page.html.utf8)),
-              Self.validIPv4(ip)
-        else { return nil }
-        return ip
+        guard !Task.isCancelled else { return .failure(.timeout) }
+        do {
+            let page = try await fetch(proxy, self.ipv4EchoURL, self.primaryTimeoutSeconds)
+            guard page.status == 200,
+                  let ip = Self.parseEchoIP(Data(page.html.utf8)),
+                  Self.validIPv4(ip)
+            else { return .failure(.invalidResponse) }
+            return .success(ip)
+        } catch {
+            return .failure(self.classifyError(error))
+        }
     }
 
     // MARK: - Parsing
@@ -711,7 +897,7 @@ struct BatchIPQualityProbe: Sendable {
             fallbackReason: nil)
     }
 
-    static func parseIPQuery(_ data: Data, fallbackReason: NodeIPQualityFailure? = nil) -> NodeIPQualityReport? {
+    static func parseIPQuery(_ data: Data, expectedIP: String? = nil, fallbackReason: NodeIPQualityFailure? = nil) -> NodeIPQualityReport? {
         guard data.count <= 256 * 1024,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["error"] == nil,
@@ -719,6 +905,9 @@ struct BatchIPQualityProbe: Sendable {
               let rawIP = self.canonicalIP(candidateIP),
               let risk = object["risk"] as? [String: Any]
         else { return nil }
+        if let expectedIP {
+            guard let canonicalExpected = self.canonicalIP(expectedIP), rawIP == canonicalExpected else { return nil }
+        }
 
         let isp = object["isp"] as? [String: Any] ?? [:]
         let location = object["location"] as? [String: Any] ?? [:]
@@ -747,6 +936,32 @@ struct BatchIPQualityProbe: Sendable {
             riskFlags: flags,
             source: .ipQuery,
             fallbackReason: fallbackReason)
+    }
+
+    static func parseIPWhoIsType(_ data: Data, expectedIP: String) -> EgressIPType? {
+        guard data.count <= 256 * 1024,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              self.jsonBool(object["success"]) == true,
+              let candidateIP = (object["ip"] as? String)?.trimmedNonEmpty,
+              let rawIP = self.canonicalIP(candidateIP),
+              let canonicalExpected = self.canonicalIP(expectedIP),
+              rawIP == canonicalExpected,
+              let connection = object["connection"] as? [String: Any],
+              let rawType = (connection["type"] as? String)?.trimmed.lowercased()
+        else { return nil }
+
+        switch rawType {
+        case "isp", "residential":
+            return .residential
+        case "hosting", "datacenter", "data center":
+            return .hosting
+        case "business", "commercial":
+            return .business
+        case "education", "educational":
+            return .education
+        default:
+            return nil
+        }
     }
 
     static func parseEchoIP(_ data: Data) -> String? {

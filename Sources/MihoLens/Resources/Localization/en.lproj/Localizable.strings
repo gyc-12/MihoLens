@@ -999,7 +999,7 @@
 "ui.batch_ip_quality.concurrency" = "Concurrency";
 "ui.batch_ip_quality.concurrency_warning" = "Higher concurrency can cause rate limits or timeouts when nodes share an exit IP.";
 "ui.batch_ip_quality.batch_time" = "Batch started %@";
-"ui.batch_ip_quality.note" = "Checks nodes concurrently in an isolated temporary core using IPPure with automatic IPQuery fallback, leaving active connections untouched.";
+"ui.batch_ip_quality.note" = "Checks nodes concurrently in an isolated temporary core, verifies landing IPv4 via api.ipify.org, uses IPPure with automatic per-IP IPQuery fallback on split egress or rate limits, and leaves active connections untouched.";
 "ui.batch_ip_quality.error.remote_unsupported" = "Batch IP quality checks require a local temporary mihomo core and are unavailable for remote machines.";
 "ui.batch_ip_quality.retry_failed" = "Retry failed (%d)";
 "ui.batch_ip_quality.no_destination" = "No manual selector group can directly apply these nodes. Copy the low-risk list instead.";
@@ -1026,6 +1026,9 @@
 "ui.batch_ip_quality.fallback_hint" = "IPPure %@; fell back to %@";
 "ui.batch_ip_quality.cached_badge" = "%@ Cache";
 "ui.batch_ip_quality.cached_hint" = "IPPure %@; exit confirmed by %@, reused %@ cache";
+"ui.batch_ip_quality.cached_split_hint" = "Landing IP confirmed by %@, reused %@ cache";
+"ui.batch_ip_quality.split_egress" = "Split Egress";
+"ui.batch_ip_quality.split_egress_hint" = "Server-side split egress: api.ipify.org exited via %@, while IPPure saw %@";
 "ui.batch_ip_quality.secondary_failure" = "IPQuery fallback: %@";
 "ui.batch_ip_quality.failure.rate_limited" = "Rate limited (429)";
 "ui.batch_ip_quality.failure.blocked" = "Blocked (403)";
