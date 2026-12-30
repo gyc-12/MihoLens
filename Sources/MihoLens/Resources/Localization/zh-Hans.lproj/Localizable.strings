@@ -78,9 +78,23 @@
 "ui.machine.local_label" = "本地";
 "ui.machine.remote_label" = "远程";
 
-"ui.section.local_app_settings" = "应用设置 (本地)";
-"ui.section.core_settings" = "内核设置";
-"ui.section.core_settings_remote" = "内核设置 (远程)";
+"ui.section.core_settings" = "核心设置";
+"ui.section.app_settings" = "应用设置";
+"ui.section.config_file" = "配置文件";
+"ui.section.core_parameters" = "核心参数";
+"ui.section.display" = "外观与显示";
+"ui.section.panel_behavior" = "面板行为";
+"ui.section.integration" = "启动与本机集成";
+"ui.section.backup" = "备份与同步";
+"ui.settings.scope.yaml" = "原生 YAML";
+"ui.settings.scope.this_mac" = "仅本机";
+"ui.settings.scope.local" = "参数和端口写入当前配置，独立运行时仍生效。";
+"ui.settings.scope.remote" = "仅修改远程核心运行状态，不改动本机文件。";
+"ui.settings.scope.app" = "偏好设置保存在本机，不写入 mihomo 配置。";
+"ui.settings.sniffer" = "域名嗅探";
+"ui.settings.backup_hint" = "恢复会覆盖本机配置目录中的对应文件。";
+"ui.settings.backup_remote" = "请切回本机后同步本机配置文件。";
+"ui.settings.test_url_hint" = "策略组未指定测速链接时，面板使用此链接。";
 
 "ui.quick.switch_config" = "切换配置";
 "ui.quick.system_proxy" = "系统代理";
@@ -121,10 +135,9 @@
 
 "ui.section.proxy_providers" = "代理提供者";
 "ui.section.proxy_groups" = "代理组";
-"ui.section.basic_settings" = "基础设置";
 "ui.section.proxy_ports" = "代理端口";
 "ui.section.system_proxy_exceptions" = "代理绕过";
-"ui.section.maintenance" = "系统维护";
+"ui.section.maintenance" = "核心维护";
 "ui.action.update_geo_database" = "更新 Geo 数据库";
 "ui.action.open_project_homepage" = "访问项目主页";
 
@@ -871,12 +884,11 @@
 "ui.quick.applying" = "正在应用";
 "ui.quick.terminal" = "终端代理";
 "ui.quick.tun_stack" = "TUN 协议栈";
-"ui.section.config_and_terminal" = "配置与终端";
 "ui.settings.show_traffic_chart" = "显示流量曲线图";
 "ui.settings.test_url" = "默认测速链接";
 "ui.settings.test_url_saved" = "默认测速链接已保存";
 "ui.settings.test_url_invalid" = "请输入有效的 HTTP 或 HTTPS 测速链接";
-"ui.settings.dns_ipv6" = "原生 DNS IPv6 (dns.ipv6)";
+"ui.settings.dns_ipv6" = "原生 DNS IPv6";
 "ui.settings.dns_ipv6_hint" = "仅修改当前原生配置文件并重载核心，不与上方顶层 IPv6 联动。请先确认当前网络支持 IPv6，否则可能导致域名解析超时。";
 "ui.settings.dns_ipv6_applied" = "原生 dns.ipv6 已保存并重载核心";
 "ui.settings.dns_ipv6_saved_file" = "原生 dns.ipv6 已写入配置文件";

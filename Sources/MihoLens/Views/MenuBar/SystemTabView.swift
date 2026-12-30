@@ -56,6 +56,8 @@ struct MaintenanceActionRow<Trailing: View>: View {
     let tint: Color
     let isEnabled: Bool
     let showsDivider: Bool
+    var configKey: String?
+    var subtitle: String?
     let action: () -> Void
     @ViewBuilder let trailing: () -> Trailing
 
@@ -65,11 +67,21 @@ struct MaintenanceActionRow<Trailing: View>: View {
         Button(action: self.action) {
             HStack(spacing: T.space6) {
                 IconBadge(symbol: self.symbol, tint: self.tint, size: 20)
-                Text(self.title)
-                    .font(.app(size: T.FontSize.body, weight: .medium))
-                    .foregroundStyle(nativePrimaryLabel)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                VStack(alignment: .leading, spacing: T.space2) {
+                    Text(self.title)
+                        .font(.app(size: T.FontSize.body, weight: .medium))
+                        .foregroundStyle(nativePrimaryLabel)
+                        .lineLimit(1)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.app(size: T.FontSize.caption))
+                            .foregroundStyle(nativeSecondaryLabel)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let configKey {
+                    SemanticTag(text: configKey, tint: nativeSecondaryLabel)
+                }
                 Spacer(minLength: T.space4)
                 self.trailing()
             }
@@ -79,7 +91,7 @@ struct MaintenanceActionRow<Trailing: View>: View {
         }
         .buttonStyle(.plain)
         .disabled(!self.isEnabled)
-        .opacity(self.isEnabled ? 1 : 0.62)
+        .opacity(self.isEnabled || self.subtitle != nil ? 1 : 0.62)
         .onHover { isHovered = self.isEnabled && $0 }
         .overlay(alignment: .bottom) {
             if self.showsDivider {
@@ -87,6 +99,7 @@ struct MaintenanceActionRow<Trailing: View>: View {
             }
         }
         .accessibilityLabel(self.title)
+        .accessibilityHint(self.subtitle ?? "")
     }
 }
 
@@ -149,7 +162,8 @@ private struct AppIconOptionButton: View {
             .frame(width: 42, height: 42)
             .background {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(self.isSelected ? nativeAccent.opacity(0.12) : (self.isHovered ? nativeHoverFill.opacity(0.08) : .clear))
+                    .fill(self.isSelected ? nativeAccent.opacity(0.12)
+                        : (self.isHovered ? nativeHoverFill.opacity(0.08) : .clear))
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -172,6 +186,7 @@ private struct AppIconOptionButton: View {
 }
 
 struct SystemTabView: TranslatingView {
+    @Binding var scope: SettingsScope
     @State private var showsWebDAV = false
     @State private var snifferEditor: NativeSnifferSnapshot?
     enum ProxyCommandCopyTarget: Equatable {
@@ -189,8 +204,16 @@ struct SystemTabView: TranslatingView {
     @State private var testURLDraft = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    func settingsCardHeader(_ title: String, symbol: String) -> some View {
-        AppSectionHeader(title, symbol: symbol).padding(.horizontal, T.space4).padding(.bottom, T.space4)
+    func settingsCardHeader(_ title: String, symbol: String, detail: String? = nil) -> some View {
+        AppSectionHeader(title, symbol: symbol) {
+            if let detail {
+                Text(detail)
+                    .font(.appMono(size: T.FontSize.micro, weight: .medium))
+                    .foregroundStyle(self.nativeSecondaryLabel)
+            }
+        }
+        .padding(.horizontal, T.space4)
+        .padding(.bottom, T.space4)
     }
 
     func settingsRowLabel(symbol: String, title: String, tint: Color? = nil) -> some View {
@@ -280,16 +303,17 @@ struct SystemTabView: TranslatingView {
         .help("\(helpTitle)\n\(helpDetail)")
     }
 
-    private var configAndTerminalCard: some View {
-        let localTargetDisplay = self.appViewModel.localProxyCommandTargetDisplay()
-        let managedTargetDisplay = self.appViewModel.managedEndpointProxyCommandTargetDisplay()
-        let showManagedTargetAction = localTargetDisplay != managedTargetDisplay
-
-        return VStack(spacing: 0) {
-            self.settingsCardHeader(self.tr("ui.section.config_and_terminal"), symbol: "doc.text")
-
+    private var configCard: some View {
+        VStack(spacing: 0) {
+            self.settingsCardHeader(
+                self.tr("ui.section.config_file"),
+                symbol: "doc.text",
+                detail: self.appViewModel.isRemoteTarget ? nil : "YAML")
             HStack(spacing: T.space8) {
-                self.settingsRowLabel(symbol: "doc.text", title: self.tr("ui.quick.switch_config"), tint: self.nativePurple)
+                self.settingsRowLabel(
+                    symbol: "doc.text",
+                    title: self.tr("ui.quick.switch_config"),
+                    tint: self.nativePurple)
                     .layoutPriority(1)
                 Spacer(minLength: 0)
                 if self.appViewModel.isRemoteTarget {
@@ -301,22 +325,23 @@ struct SystemTabView: TranslatingView {
                     AttachedPopoverMenu(
                         width: ConfigSwitcherMenu.width,
                         opensOnHover: false,
-                        onWillPresent: { self.appViewModel.refreshRemoteConfigMenuStates() })
-                    { _ in
-                        HStack(spacing: T.space2) {
-                            Text(self.appViewModel.selectedConfigName)
-                                .foregroundStyle(nativeSecondaryLabel)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Image(systemName: "chevron.right")
-                                .font(.app(size: T.FontSize.caption, weight: .semibold))
-                                .foregroundStyle(nativeTertiaryLabel)
-                        }
-                        .font(.app(size: T.FontSize.caption, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    } content: { dismiss in
-                        ConfigSwitcherMenu(dismiss: dismiss).environmentObject(self.appViewModel)
-                    }
+                        onWillPresent: { self.appViewModel.refreshRemoteConfigMenuStates() },
+                        label: { _ in
+                            HStack(spacing: T.space2) {
+                                Text(self.appViewModel.selectedConfigName)
+                                    .foregroundStyle(nativeSecondaryLabel)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Image(systemName: "chevron.right")
+                                    .font(.app(size: T.FontSize.caption, weight: .semibold))
+                                    .foregroundStyle(nativeTertiaryLabel)
+                            }
+                            .font(.app(size: T.FontSize.caption, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                        },
+                        content: { dismiss in
+                            ConfigSwitcherMenu(dismiss: dismiss).environmentObject(self.appViewModel)
+                        })
                     .frame(width: self.settingsMenuControlWidth, alignment: .trailing)
                     .appBorderedButtonStyle()
                     .controlSize(.small)
@@ -324,51 +349,59 @@ struct SystemTabView: TranslatingView {
                 }
             }
             .menuRowPadding(vertical: T.space6)
-            .overlay(alignment: .bottom) { Divider().opacity(0.4).padding(.leading, 30) }
-
-            HStack(spacing: T.space8) {
-                self.settingsRowLabel(symbol: "terminal", title: self.tr("ui.quick.terminal"), tint: self.nativeWarning)
-                    .layoutPriority(1)
-                Spacer(minLength: 0)
-                HStack(spacing: T.space4) {
-                    self.proxyCommandActionButton(
-                        title: self.appViewModel.localProxyCommandHostDisplay(),
-                        target: .local,
-                        helpTitle: self.tr("ui.quick.copy_terminal"),
-                        helpDetail: localTargetDisplay)
-                    {
-                        self.appViewModel.copyLocalProxyCommand()
-                    }
-                    if showManagedTargetAction {
-                        self.proxyCommandActionButton(
-                            title: self.appViewModel.managedEndpointProxyCommandHostDisplay(),
-                            target: .currentEndpoint,
-                            helpTitle: self.tr("ui.quick.copy_terminal_current_endpoint"),
-                            helpDetail: managedTargetDisplay)
-                        {
-                            self.appViewModel.copyManagedEndpointProxyCommand()
-                        }
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            .menuRowPadding(vertical: T.space6)
         }
         .appSectionCard()
+    }
+
+    var terminalProxyRow: some View {
+        let localTargetDisplay = self.appViewModel.localProxyCommandTargetDisplay()
+        let managedTargetDisplay = self.appViewModel.managedEndpointProxyCommandTargetDisplay()
+        let showManagedTargetAction = localTargetDisplay != managedTargetDisplay
+
+        return HStack(spacing: T.space8) {
+            self.settingsRowLabel(symbol: "terminal", title: self.tr("ui.quick.terminal"), tint: self.nativeWarning)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            HStack(spacing: T.space4) {
+                self.proxyCommandActionButton(
+                    title: self.appViewModel.localProxyCommandHostDisplay(),
+                    target: .local,
+                    helpTitle: self.tr("ui.quick.copy_terminal"),
+                    helpDetail: localTargetDisplay)
+                {
+                    self.appViewModel.copyLocalProxyCommand()
+                }
+                if showManagedTargetAction {
+                    self.proxyCommandActionButton(
+                        title: self.appViewModel.managedEndpointProxyCommandHostDisplay(),
+                        target: .currentEndpoint,
+                        helpTitle: self.tr("ui.quick.copy_terminal_current_endpoint"),
+                        helpDetail: managedTargetDisplay)
+                    {
+                        self.appViewModel.copyManagedEndpointProxyCommand()
+                    }
+                }
+            }
+        }
+        .menuRowPadding(vertical: T.space6)
     }
 
     func settingsToggleRow(
         _ title: String,
         symbol: String,
         isOn: Binding<Bool>,
+        configKey: String? = nil,
         isDisabled: Bool = false,
         showsDivider: Bool = true) -> some View
     {
         HStack(spacing: T.space8) {
             self.settingsRowLabel(symbol: symbol, title: title)
                 .layoutPriority(1)
+            if let configKey {
+                SemanticTag(text: configKey, tint: self.nativeSecondaryLabel)
+            }
             Spacer(minLength: 0)
-            Toggle("", isOn: isOn)
+            Toggle(title, isOn: isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -386,6 +419,7 @@ struct SystemTabView: TranslatingView {
         _ title: String,
         symbol: String,
         valueText: String,
+        configKey: String? = nil,
         controlWidth: CGFloat? = nil,
         popoverWidth: CGFloat? = nil,
         showsDivider: Bool = true,
@@ -396,6 +430,9 @@ struct SystemTabView: TranslatingView {
         return HStack(spacing: T.space8) {
             self.settingsRowLabel(symbol: symbol, title: title)
                 .layoutPriority(1)
+            if let configKey {
+                SemanticTag(text: configKey, tint: self.nativeSecondaryLabel)
+            }
             Spacer(minLength: 0)
             AttachedPopoverMenu(width: popoverWidth ?? resolvedControlWidth, opensOnHover: false) { _ in
                 HStack(spacing: T.space2) {
@@ -425,12 +462,17 @@ struct SystemTabView: TranslatingView {
     }
 
     private func settingsSelectionRow(
-        _ configuration: SettingsSelectionRowConfiguration<some Hashable>) -> some View
+        _ configuration: SettingsSelectionRowConfiguration<some Hashable>,
+        configKey: String? = nil,
+        showsDivider: Bool = true) -> some View
     {
         self.settingsMenuRow(
             configuration.title,
             symbol: configuration.symbol,
-            valueText: configuration.valueText)
+            valueText: configuration.valueText,
+            configKey: configKey,
+            controlWidth: configKey == nil ? nil : 96,
+            showsDivider: showsDivider)
         { dismiss in
             ForEach(configuration.options, id: \.self) { option in
                 AttachedPopoverMenuItem(
@@ -593,23 +635,48 @@ struct SystemTabView: TranslatingView {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: T.sectionSpacing) {
+            SettingsScopeHeader(scope: self.$scope)
+            if let feedback = self.settingsFeedbackState {
+                self.settingsFeedbackBanner(text: feedback.message, color: feedback.color, symbol: feedback.symbol)
+            }
+            switch self.scope {
+            case .core:
+                self.configCard
+                self.coreParametersCard
+                self.proxyPortsCard
+                self.maintenanceCard
+            case .app:
+                self.appearanceCard
+                self.behaviorCard
+                self.integrationCard
+                self.backupCard
+            }
+        }
+        .sheet(isPresented: $showsWebDAV) {
+            WebDAVSyncSheetView(defaults: appViewModel.defaults).environmentObject(appViewModel)
+        }
+        .sheet(item: $snifferEditor) { snapshot in
+            SnifferSettingsSheetView(snapshot: snapshot).environmentObject(appViewModel)
+        }
+        .onAppear {
+            self.testURLDraft = self.appViewModel.defaultHealthcheckURL
+        }
+        .onChange(of: self.appViewModel.customHealthcheckURL) { _ in
+            self.testURLDraft = self.appViewModel.defaultHealthcheckURL
+        }
+        .onDisappear {
+            self.proxyCommandCopyResetTask?.cancel()
+            self.proxyCommandCopyResetTask = nil
+        }
+    }
+}
+
+// MARK: - Core settings
+
+extension SystemTabView {
+    private var coreParametersCard: some View {
         let isRemote = self.appViewModel.isRemoteTarget
-        let localOnlyItems: [(id: String, title: String, symbol: String, isOn: Binding<Bool>)] = [
-            (
-                "launch-at-login",
-                tr("ui.settings.launch_at_login"),
-                "person.crop.circle.badge.checkmark",
-                Binding(
-                    get: { self.appViewModel.launchAtLoginEnabled },
-                    set: { self.appViewModel.applyLaunchAtLogin($0) })),
-            (
-                "auto-start-core",
-                tr("ui.settings.auto_start_core"),
-                "power.circle",
-                Binding(
-                    get: { self.appViewModel.autoStartCoreEnabled },
-                    set: { self.appViewModel.autoStartCoreEnabled = $0 })),
-        ]
         let coreToggleItems: [(id: String, title: String, symbol: String, isOn: Binding<Bool>)] = [
             (
                 AppViewModel.EditableCoreSetting.allowLan.id,
@@ -628,271 +695,109 @@ struct SystemTabView: TranslatingView {
                 self.editableCoreSettingBinding(.tcpConcurrent)),
         ]
         let selectedLogLevel = self.appViewModel.stringValue(for: .logLevel)
-        let systemProxyExceptionsTitle = isRemote
-            ? "\(tr("ui.section.system_proxy_exceptions")) (\(tr("ui.machine.local_label")))"
-            : self.tr("ui.section.system_proxy_exceptions")
 
-        return VStack(alignment: .leading, spacing: T.sectionSpacing) {
-            if let feedback = settingsFeedbackState {
-                self.settingsFeedbackBanner(text: feedback.message, color: feedback.color, symbol: feedback.symbol)
+        return VStack(spacing: 0) {
+            self.settingsCardHeader(
+                self.tr("ui.section.core_parameters"),
+                symbol: "gearshape.2",
+                detail: isRemote ? "PATCH API" : "YAML + API")
+            ForEach(coreToggleItems, id: \.id) { item in
+                self.settingsToggleRow(
+                    item.title,
+                    symbol: item.symbol,
+                    isOn: item.isOn,
+                    configKey: item.id,
+                    isDisabled: !self.appViewModel.canEditCoreFlags)
             }
-            self.configAndTerminalCard
-            VStack(spacing: 0) {
-                self.settingsCardHeader(
-                    isRemote ? self.tr("ui.section.local_app_settings") : self.tr("ui.section.basic_settings"),
-                    symbol: "slider.horizontal.3")
-                ForEach(localOnlyItems, id: \.id) { item in
-                    self.settingsToggleRow(
-                        isRemote ? "\(item.title) (\(self.tr("ui.machine.local_label")))" : item.title,
-                        symbol: item.symbol,
-                        isOn: item.isOn)
-                }
-                self.settingsSelectionRow(.init(
-                    title: self.tr("ui.settings.quit_behavior"),
-                    symbol: "power",
-                    valueText: self.tr(self.appViewModel.quitBehavior.titleKey),
-                    options: QuitBehavior.allCases,
-                    optionTitle: { self.tr($0.titleKey) },
-                    isSelected: { self.appViewModel.quitBehavior == $0 },
-                    onSelect: { self.appViewModel.quitBehavior = $0 }))
-                self.settingsToggleRow(
-                    self.tr("ui.settings.show_traffic_chart"),
-                    symbol: "chart.xyaxis.line",
-                    isOn: self.$showTrafficChart)
-                self.settingsToggleRow(
-                    self.tr("ui.traffic_stats.background"),
-                    symbol: "chart.bar.xaxis",
-                    isOn: self.$appViewModel.trafficStatisticsEnabled)
-                self.defaultTestURLSection
-                self.settingsToggleRow(
-                    self.tr("ui.settings.auto_close_connections"), symbol: "arrow.triangle.2.circlepath",
-                    isOn: self.$appViewModel.autoCloseConnectionsOnSwitch)
-                    .help(self.tr("ui.settings.auto_close_connections.help"))
-                self.settingsSelectionRow(.init(
-                    title: self.tr("ui.settings.menu_bar_style"),
-                    symbol: "menubar.rectangle",
-                    valueText: self.statusBarModeLabel(self.appViewModel.statusBarDisplayMode),
-                    options: StatusBarDisplayMode.allCases,
-                    optionTitle: self.statusBarModeLabel,
-                    isSelected: { self.appViewModel.statusBarDisplayMode == $0 },
-                    onSelect: { self.appViewModel.statusBarDisplayMode = $0 }))
-                self.settingsSelectionRow(.init(
-                    title: self.tr("ui.settings.language"),
-                    symbol: "character.book.closed",
-                    valueText: self.appViewModel.uiLanguage == .zhHans ? self.tr("ui.language.zh_hans") : self
-                        .tr("ui.language.en"),
-                    options: AppLanguage.allCases,
-                    optionTitle: { $0 == .zhHans ? self.tr("ui.language.zh_hans") : self.tr("ui.language.en") },
-                    isSelected: { self.appViewModel.uiLanguage == $0 },
-                    onSelect: self.appViewModel.setUILanguage))
-                self.settingsSelectionRow(.init(
-                    title: self.tr("ui.settings.appearance"),
-                    symbol: "circle.lefthalf.filled",
-                    valueText: self.appearanceModeLabel(self.appViewModel.appearanceMode),
-                    options: AppAppearanceMode.allCases,
-                    optionTitle: self.appearanceModeLabel,
-                    isSelected: { self.appViewModel.appearanceMode == $0 },
-                    onSelect: self.appViewModel.setAppearanceMode))
-                self.appIconPickerSection
-                self.settingsSelectionRow(.init(
-                    title: self.tr("ui.settings.log_level"),
-                    symbol: "text.alignleft",
-                    valueText: selectedLogLevel,
-                    options: ConfigLogLevel.allCases,
-                    optionTitle: \.rawValue,
-                    isSelected: { selectedLogLevel.caseInsensitiveCompare($0.rawValue) == .orderedSame },
-                    onSelect: { level in
-                        Task { await self.appViewModel.applyEditableCoreSetting(.logLevel, to: level.rawValue) }
-                    }))
-                    .disabled(!self.appViewModel.canEditCoreFlags)
-                Button {
-                    self.isExceptionsExpanded.toggle()
-                } label: {
-                    HStack(spacing: T.space8) {
-                        self.settingsRowLabel(
-                            symbol: "arrowshape.turn.up.right.circle",
-                            title: systemProxyExceptionsTitle)
-                            .layoutPriority(1)
-                        Spacer(minLength: 0)
-                        HStack(spacing: T.space4) {
-                            if self.appViewModel.hasPendingSystemProxyExceptionsChanges {
-                                SemanticTag(
-                                    text: self.tr("ui.settings.unsaved"),
-                                    tint: self.nativeWarning,
-                                    monospaced: false)
-                            }
-                            let count = self.appViewModel.systemProxyExceptions.count
-                            if count > 0 {
-                                Text("\(count)")
-                                    .foregroundStyle(nativeSecondaryLabel)
-                                    .lineLimit(1)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.app(size: T.FontSize.caption, weight: .semibold))
-                                .foregroundStyle(nativeTertiaryLabel)
-                                .rotationEffect(.degrees(self.isExceptionsExpanded ? 90 : 0))
-                        }
-                        .font(.app(size: T.FontSize.caption, weight: .medium))
-                    }
-                    .menuRowPadding(vertical: T.space4)
-                }
-                .buttonStyle(.plain)
-
-                VStack(alignment: .leading, spacing: T.space4) {
-                    Text(self.tr("ui.settings.system_proxy_exceptions_hint"))
-                        .font(.app(size: T.FontSize.caption, weight: .regular))
-                        .foregroundStyle(nativeSecondaryLabel)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if self.appViewModel.systemProxyExceptions.isEmpty {
-                        Text(self.tr("ui.settings.system_proxy_exceptions_empty"))
-                            .font(.app(size: T.FontSize.body, weight: .regular))
-                            .foregroundStyle(nativeSecondaryLabel)
-                    } else {
-                        VStack(alignment: .leading, spacing: T.space4) {
-                            ForEach(self.appViewModel.systemProxyExceptions) { item in
-                                self.systemProxyExceptionRow(item)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: T.space4) {
-                        TextField(
-                            self.tr("ui.placeholder.system_proxy_exception"),
-                            text: self.$appViewModel.systemProxyNewException)
-                            .textFieldStyle(.roundedBorder)
-                            .controlSize(.small)
-                            .font(.app(size: T.FontSize.body, weight: .regular))
-                            .foregroundStyle(nativePrimaryLabel)
-                            .onSubmit {
-                                self.appViewModel.addSystemProxyExceptionDraft()
-                            }
-
-                        Button(self.tr("ui.action.add_exception")) {
-                            self.appViewModel.addSystemProxyExceptionDraft()
-                        }
-                        .appBorderedButtonStyle()
-                        .controlSize(.small)
-                        .disabled(!self.appViewModel.canAddSystemProxyException || self
-                            .isSystemProxyExceptionsSyncing)
-                    }
-
-                    HStack(spacing: T.space4) {
-                        Button {
-                            self.appViewModel.restoreDefaultSystemProxyExceptionsDraft()
-                        } label: {
-                            Label(self.tr("ui.action.restore_defaults"), systemImage: "arrow.counterclockwise")
-                                .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        .appBorderedButtonStyle()
-                        .controlSize(.small)
-                        .disabled(self.isSystemProxyExceptionsSyncing)
-
-                        Button {
-                            Task { await self.appViewModel.saveSystemProxyExceptions() }
-                        } label: {
-                            Label(self.tr("ui.action.save_exceptions"), systemImage: "checkmark.circle")
-                                .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        .appBorderedButtonStyle(prominent: self.appViewModel.hasPendingSystemProxyExceptionsChanges)
-                        .controlSize(.small)
-                        .disabled(self.isSystemProxyExceptionsSyncing || !self.appViewModel.hasPendingSystemProxyExceptionsChanges)
-                    }
-                }
-                .menuRowPadding(vertical: T.space4)
-                .frame(maxHeight: self.isExceptionsExpanded ? .infinity : 0, alignment: .top)
-                .clipped()
-                .opacity(self.isExceptionsExpanded ? 1 : 0)
-            }
-            .appSectionCard()
-            .animation(self.reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80), value: self.isExceptionsExpanded)
-
-            VStack(spacing: 0) {
-                self.settingsCardHeader(
-                    isRemote ? self.tr("ui.section.core_settings_remote") : self.tr("ui.section.core_settings"),
-                    symbol: "gearshape.2")
-                ForEach(coreToggleItems, id: \.id) { item in
-                    self.settingsToggleRow(
-                        item.title,
-                        symbol: item.symbol,
-                        isOn: item.isOn,
-                        isDisabled: !self.appViewModel.canEditCoreFlags,
-                        showsDivider: !isRemote || item.id != coreToggleItems.last?.id)
-                }
-                if !isRemote {
-                    self.nativeDNSIPv6Row
-                    MaintenanceActionRow(title: tr("ui.sniffer.title"), symbol: "waveform.path.ecg", tint: nativeInfo,
-                                         isEnabled: appViewModel.nativeSnifferSnapshot != nil && !appViewModel.isQuickRuleSaving,
-                                         showsDivider: false) {
-                        snifferEditor = appViewModel.nativeSnifferSnapshot
-                    } trailing: {
-                        let enabled = appViewModel.nativeSnifferSnapshot?.settings.enable == true
-                        SemanticTag(text: tr(enabled ? "ui.sniffer.on" : "ui.sniffer.off"), tint: enabled ? nativePositive : nativeSecondaryLabel)
-                    }
+            self.settingsSelectionRow(.init(
+                title: self.tr("ui.settings.log_level"),
+                symbol: "text.alignleft",
+                valueText: selectedLogLevel,
+                options: ConfigLogLevel.allCases,
+                optionTitle: \.rawValue,
+                isSelected: { selectedLogLevel.caseInsensitiveCompare($0.rawValue) == .orderedSame },
+                onSelect: { level in
+                    Task { await self.appViewModel.applyEditableCoreSetting(.logLevel, to: level.rawValue) }
+                }),
+                configKey: AppViewModel.EditableCoreSetting.logLevel.configKey,
+                showsDivider: !isRemote)
+                .disabled(!self.appViewModel.canEditCoreFlags)
+            if !isRemote {
+                self.nativeDNSIPv6Row
+                MaintenanceActionRow(
+                    title: tr("ui.settings.sniffer"),
+                    symbol: "waveform.path.ecg",
+                    tint: nativeInfo,
+                    isEnabled: appViewModel.nativeSnifferSnapshot != nil && !appViewModel.isQuickRuleSaving,
+                    showsDivider: false,
+                    configKey: "sniffer")
+                {
+                    snifferEditor = appViewModel.nativeSnifferSnapshot
+                } trailing: {
+                    let enabled = appViewModel.nativeSnifferSnapshot?.settings.enable == true
+                    SemanticTag(
+                        text: tr(enabled ? "ui.sniffer.on" : "ui.sniffer.off"),
+                        tint: enabled ? nativePositive : nativeSecondaryLabel)
                 }
             }
-            .appSectionCard()
+        }
+        .appSectionCard()
+    }
 
-            self.proxyPortsCard
+    private var maintenanceCard: some View {
+        let isRemote = self.appViewModel.isRemoteTarget
+        return VStack(spacing: 0) {
+            self.settingsCardHeader(
+                self.tr("ui.section.maintenance"),
+                symbol: "wrench.and.screwdriver")
 
-            VStack(spacing: 0) {
-                self.settingsCardHeader(
-                    self.tr("ui.section.maintenance"),
-                    symbol: "wrench.and.screwdriver")
+            MaintenanceActionRow(
+                title: self.tr(MaintenanceRowKind.flushFakeIPCache.titleKey),
+                symbol: MaintenanceRowKind.flushFakeIPCache.symbol,
+                tint: self.nativeWarning,
+                isEnabled: self.maintenanceActionEnabled,
+                showsDivider: MaintenanceRowKind.flushFakeIPCache.showsDivider)
+            {
+                Task { await self.appViewModel.flushFakeIPCache() }
+            } trailing: {
+                MaintenancePillLabel(
+                    text: self.tr("ui.action.clean"),
+                    tint: self.nativeSecondaryLabel,
+                    usesNeutralFill: true)
+            }
 
-                MaintenanceActionRow(
-                    title: self.tr(MaintenanceRowKind.flushFakeIPCache.titleKey),
-                    symbol: MaintenanceRowKind.flushFakeIPCache.symbol,
-                    tint: self.nativeWarning,
-                    isEnabled: self.maintenanceActionEnabled,
-                    showsDivider: MaintenanceRowKind.flushFakeIPCache.showsDivider)
-                {
-                    Task { await self.appViewModel.flushFakeIPCache() }
-                } trailing: {
-                    MaintenancePillLabel(
-                        text: self.tr("ui.action.clean"),
-                        tint: self.nativeSecondaryLabel,
-                        usesNeutralFill: true)
+            MaintenanceActionRow(
+                title: self.tr(MaintenanceRowKind.flushDNSCache.titleKey),
+                symbol: MaintenanceRowKind.flushDNSCache.symbol,
+                tint: self.nativeTeal,
+                isEnabled: self.maintenanceActionEnabled,
+                showsDivider: MaintenanceRowKind.flushDNSCache.showsDivider)
+            {
+                Task { await self.appViewModel.flushDNSCache() }
+            } trailing: {
+                MaintenancePillLabel(
+                    text: self.tr("ui.action.clean"),
+                    tint: self.nativeSecondaryLabel,
+                    usesNeutralFill: true)
+            }
+
+            MaintenanceActionRow(
+                title: self.tr(MaintenanceRowKind.updateGeoDatabase.titleKey),
+                symbol: MaintenanceRowKind.updateGeoDatabase.symbol,
+                tint: self.nativeInfo,
+                isEnabled: self.geoUpdateActionEnabled,
+                showsDivider: !isRemote)
+            {
+                Task { await self.appViewModel.upgradeGeo() }
+            } trailing: {
+                if self.appViewModel.isGeoUpdateInFlight {
+                    self.geoUpdatingPill
+                } else {
+                    self.geoUpdatePill
                 }
+            }
 
-                MaintenanceActionRow(
-                    title: self.tr(MaintenanceRowKind.flushDNSCache.titleKey),
-                    symbol: MaintenanceRowKind.flushDNSCache.symbol,
-                    tint: self.nativeTeal,
-                    isEnabled: self.maintenanceActionEnabled,
-                    showsDivider: MaintenanceRowKind.flushDNSCache.showsDivider)
-                {
-                    Task { await self.appViewModel.flushDNSCache() }
-                } trailing: {
-                    MaintenancePillLabel(
-                        text: self.tr("ui.action.clean"),
-                        tint: self.nativeSecondaryLabel,
-                        usesNeutralFill: true)
-                }
-
-                MaintenanceActionRow(
-                    title: self.tr(MaintenanceRowKind.updateGeoDatabase.titleKey),
-                    symbol: MaintenanceRowKind.updateGeoDatabase.symbol,
-                    tint: self.nativeInfo,
-                    isEnabled: self.geoUpdateActionEnabled,
-                    showsDivider: MaintenanceRowKind.updateGeoDatabase.showsDivider)
-                {
-                    Task { await self.appViewModel.upgradeGeo() }
-                } trailing: {
-                    if self.appViewModel.isGeoUpdateInFlight {
-                        self.geoUpdatingPill
-                    } else {
-                        self.geoUpdatePill
-                    }
-                }
-
-                if !isRemote {
-                    MaintenanceActionRow(title: tr("ui.dav.title"), symbol: "icloud.and.arrow.up", tint: nativeInfo,
-                                         isEnabled: appViewModel.configService.configDirectory != nil, showsDivider: true) {
-                        showsWebDAV = true
-                    } trailing: { Image(systemName: "chevron.right").foregroundStyle(nativeSecondaryLabel) }
-                }
-
+            if !isRemote {
                 MaintenanceActionRow(
                     title: self.tr(MaintenanceRowKind.openCoreDirectory.titleKey),
                     symbol: MaintenanceRowKind.openCoreDirectory.symbol,
@@ -911,24 +816,249 @@ struct SystemTabView: TranslatingView {
                     .lineLimit(1)
                 }
             }
-            .appSectionCard()
         }
-        .sheet(isPresented: $showsWebDAV) {
-            WebDAVSyncSheetView(defaults: appViewModel.defaults).environmentObject(appViewModel)
+        .appSectionCard()
+    }
+
+    private var nativeDNSIPv6Row: some View {
+        let hasSnapshot = self.appViewModel.nativeDNSSnapshot != nil
+        let isOn = Binding(
+            get: { self.appViewModel.nativeDNSSnapshot?.dnsIPv6 ?? false },
+            set: { value in Task { await self.appViewModel.applyNativeDNSIPv6(value) } })
+        return VStack(alignment: .leading, spacing: T.space4) {
+            HStack(spacing: T.space8) {
+                self.settingsRowLabel(
+                    symbol: "network.badge.shield.half.filled",
+                    title: self.tr("ui.settings.dns_ipv6"))
+                    .layoutPriority(1)
+                SemanticTag(text: "dns.ipv6", tint: self.nativeSecondaryLabel)
+                Spacer(minLength: 0)
+                if self.appViewModel.isNativeDNSSaving {
+                    ProgressView().controlSize(.mini)
+                }
+                Toggle(self.tr("ui.settings.dns_ipv6"), isOn: isOn)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!hasSnapshot || self.appViewModel.isNativeDNSSaving
+                        || self.appViewModel.isQuickRuleSaving || self.appViewModel.isCoreSettingSyncing)
+            }
+            Text(self.tr("ui.settings.dns_ipv6_hint"))
+                .font(.app(size: T.FontSize.caption))
+                .foregroundStyle(self.nativeSecondaryLabel)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 26)
         }
-        .sheet(item: $snifferEditor) { snapshot in
-            SnifferSettingsSheetView(snapshot: snapshot).environmentObject(appViewModel)
+        .menuRowPadding(vertical: T.space6)
+        .overlay(alignment: .bottom) { Divider().opacity(0.4).padding(.leading, 30) }
+    }
+}
+
+// MARK: - App settings
+
+extension SystemTabView {
+    private var appearanceCard: some View {
+        VStack(spacing: 0) {
+            self.settingsCardHeader(self.tr("ui.section.display"), symbol: "paintpalette")
+            self.settingsSelectionRow(.init(
+                title: self.tr("ui.settings.appearance"),
+                symbol: "circle.lefthalf.filled",
+                valueText: self.appearanceModeLabel(self.appViewModel.appearanceMode),
+                options: AppAppearanceMode.allCases,
+                optionTitle: self.appearanceModeLabel,
+                isSelected: { self.appViewModel.appearanceMode == $0 },
+                onSelect: self.appViewModel.setAppearanceMode))
+            self.settingsSelectionRow(.init(
+                title: self.tr("ui.settings.language"),
+                symbol: "character.book.closed",
+                valueText: self.appViewModel.uiLanguage == .zhHans ? self.tr("ui.language.zh_hans") : self
+                    .tr("ui.language.en"),
+                options: AppLanguage.allCases,
+                optionTitle: { $0 == .zhHans ? self.tr("ui.language.zh_hans") : self.tr("ui.language.en") },
+                isSelected: { self.appViewModel.uiLanguage == $0 },
+                onSelect: self.appViewModel.setUILanguage))
+            self.settingsSelectionRow(.init(
+                title: self.tr("ui.settings.menu_bar_style"),
+                symbol: "menubar.rectangle",
+                valueText: self.statusBarModeLabel(self.appViewModel.statusBarDisplayMode),
+                options: StatusBarDisplayMode.allCases,
+                optionTitle: self.statusBarModeLabel,
+                isSelected: { self.appViewModel.statusBarDisplayMode == $0 },
+                onSelect: { self.appViewModel.statusBarDisplayMode = $0 }))
+            self.settingsToggleRow(
+                self.tr("ui.settings.show_traffic_chart"),
+                symbol: "chart.xyaxis.line",
+                isOn: self.$showTrafficChart)
+            self.appIconPickerSection
         }
-        .onAppear {
-            self.testURLDraft = self.appViewModel.defaultHealthcheckURL
+        .appSectionCard()
+    }
+
+    private var behaviorCard: some View {
+        VStack(spacing: 0) {
+            self.settingsCardHeader(self.tr("ui.section.panel_behavior"), symbol: "slider.horizontal.3")
+            self.settingsToggleRow(
+                self.tr("ui.traffic_stats.background"),
+                symbol: "chart.bar.xaxis",
+                isOn: self.$appViewModel.trafficStatisticsEnabled)
+            self.settingsToggleRow(
+                self.tr("ui.settings.auto_close_connections"),
+                symbol: "arrow.triangle.2.circlepath",
+                isOn: self.$appViewModel.autoCloseConnectionsOnSwitch)
+                .help(self.tr("ui.settings.auto_close_connections.help"))
+            self.defaultTestURLSection
         }
-        .onChange(of: self.appViewModel.customHealthcheckURL) { _ in
-            self.testURLDraft = self.appViewModel.defaultHealthcheckURL
+        .appSectionCard()
+    }
+
+    private var integrationCard: some View {
+        VStack(spacing: 0) {
+            self.settingsCardHeader(self.tr("ui.section.integration"), symbol: "macwindow")
+            self.settingsToggleRow(
+                self.tr("ui.settings.launch_at_login"),
+                symbol: "person.crop.circle.badge.checkmark",
+                isOn: Binding(get: { self.appViewModel.launchAtLoginEnabled },
+                              set: { self.appViewModel.applyLaunchAtLogin($0) }))
+            self.settingsToggleRow(
+                self.tr("ui.settings.auto_start_core"),
+                symbol: "power.circle",
+                isOn: self.$appViewModel.autoStartCoreEnabled)
+            self.settingsSelectionRow(.init(
+                title: self.tr("ui.settings.quit_behavior"),
+                symbol: "power",
+                valueText: self.tr(self.appViewModel.quitBehavior.titleKey),
+                options: QuitBehavior.allCases,
+                optionTitle: { self.tr($0.titleKey) },
+                isSelected: { self.appViewModel.quitBehavior == $0 },
+                onSelect: { self.appViewModel.quitBehavior = $0 }))
+            self.exceptionsSection
         }
-        .onDisappear {
-            self.proxyCommandCopyResetTask?.cancel()
-            self.proxyCommandCopyResetTask = nil
+        .appSectionCard()
+        .animation(
+            self.reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80),
+            value: self.isExceptionsExpanded)
+    }
+
+    @ViewBuilder
+    private var exceptionsSection: some View {
+        Button {
+            self.isExceptionsExpanded.toggle()
+        } label: {
+            HStack(spacing: T.space8) {
+                self.settingsRowLabel(
+                    symbol: "arrowshape.turn.up.right.circle",
+                    title: self.tr("ui.section.system_proxy_exceptions"))
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                HStack(spacing: T.space4) {
+                    if self.appViewModel.hasPendingSystemProxyExceptionsChanges {
+                        SemanticTag(
+                            text: self.tr("ui.settings.unsaved"),
+                            tint: self.nativeWarning,
+                            monospaced: false)
+                    }
+                    let count = self.appViewModel.systemProxyExceptions.count
+                    if count > 0 {
+                        Text("\(count)")
+                            .foregroundStyle(nativeSecondaryLabel)
+                            .lineLimit(1)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.app(size: T.FontSize.caption, weight: .semibold))
+                        .foregroundStyle(nativeTertiaryLabel)
+                        .rotationEffect(.degrees(self.isExceptionsExpanded ? 90 : 0))
+                }
+                .font(.app(size: T.FontSize.caption, weight: .medium))
+            }
+            .menuRowPadding(vertical: T.space4)
         }
+        .buttonStyle(.plain)
+
+        if self.isExceptionsExpanded {
+            VStack(alignment: .leading, spacing: T.space4) {
+                Text(self.tr("ui.settings.system_proxy_exceptions_hint"))
+                    .font(.app(size: T.FontSize.caption, weight: .regular))
+                    .foregroundStyle(nativeSecondaryLabel)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if self.appViewModel.systemProxyExceptions.isEmpty {
+                    Text(self.tr("ui.settings.system_proxy_exceptions_empty"))
+                        .font(.app(size: T.FontSize.body, weight: .regular))
+                        .foregroundStyle(nativeSecondaryLabel)
+                } else {
+                    VStack(alignment: .leading, spacing: T.space4) {
+                        ForEach(self.appViewModel.systemProxyExceptions) { item in
+                            self.systemProxyExceptionRow(item)
+                        }
+                    }
+                }
+
+                HStack(spacing: T.space4) {
+                    TextField(
+                        self.tr("ui.placeholder.system_proxy_exception"),
+                        text: self.$appViewModel.systemProxyNewException)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .font(.app(size: T.FontSize.body, weight: .regular))
+                        .foregroundStyle(nativePrimaryLabel)
+                        .onSubmit {
+                            self.appViewModel.addSystemProxyExceptionDraft()
+                        }
+
+                    Button(self.tr("ui.action.add_exception")) {
+                        self.appViewModel.addSystemProxyExceptionDraft()
+                    }
+                    .appBorderedButtonStyle()
+                    .controlSize(.small)
+                    .disabled(!self.appViewModel.canAddSystemProxyException || self
+                        .isSystemProxyExceptionsSyncing)
+                }
+
+                HStack(spacing: T.space4) {
+                    Button {
+                        self.appViewModel.restoreDefaultSystemProxyExceptionsDraft()
+                    } label: {
+                        Label(self.tr("ui.action.restore_defaults"), systemImage: "arrow.counterclockwise")
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .appBorderedButtonStyle()
+                    .controlSize(.small)
+                    .disabled(self.isSystemProxyExceptionsSyncing)
+
+                    Button {
+                        Task { await self.appViewModel.saveSystemProxyExceptions() }
+                    } label: {
+                        Label(self.tr("ui.action.save_exceptions"), systemImage: "checkmark.circle")
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .appBorderedButtonStyle(prominent: self.appViewModel.hasPendingSystemProxyExceptionsChanges)
+                    .controlSize(.small)
+                    .disabled(self.isSystemProxyExceptionsSyncing
+                        || !self.appViewModel.hasPendingSystemProxyExceptionsChanges)
+                }
+            }
+            .menuRowPadding(vertical: T.space4)
+        }
+    }
+
+    private var backupCard: some View {
+        let isRemote = self.appViewModel.isRemoteTarget
+        return VStack(spacing: 0) {
+            self.settingsCardHeader(self.tr("ui.section.backup"), symbol: "icloud")
+            MaintenanceActionRow(
+                title: self.tr("ui.dav.title"),
+                symbol: "icloud.and.arrow.up",
+                tint: self.nativeInfo,
+                isEnabled: !isRemote && self.appViewModel.configService.configDirectory != nil,
+                showsDivider: false,
+                subtitle: self.tr(isRemote ? "ui.settings.backup_remote" : "ui.settings.backup_hint"))
+            {
+                self.showsWebDAV = true
+            } trailing: {
+                Image(systemName: "chevron.right").foregroundStyle(self.nativeSecondaryLabel)
+            }
+        }
+        .appSectionCard()
     }
 
     private var appIconPickerSection: some View {
@@ -962,7 +1092,6 @@ struct SystemTabView: TranslatingView {
             .padding(.leading, 26)
         }
         .menuRowPadding(vertical: T.space6)
-        .overlay(alignment: .bottom) { Divider().opacity(0.4).padding(.leading, 30) }
     }
 
     private var defaultTestURLSection: some View {
@@ -972,6 +1101,10 @@ struct SystemTabView: TranslatingView {
         ]
         return VStack(alignment: .leading, spacing: T.space6) {
             self.settingsRowLabel(symbol: "speedometer", title: self.tr("ui.settings.test_url"))
+            Text(self.tr("ui.settings.test_url_hint"))
+                .font(.app(size: T.FontSize.caption))
+                .foregroundStyle(self.nativeSecondaryLabel)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: T.space4) {
                 TextField(AppViewModel.builtInHealthcheckURL, text: self.$testURLDraft)
                     .textFieldStyle(.roundedBorder)
@@ -1011,35 +1144,6 @@ struct SystemTabView: TranslatingView {
                 }
                 Spacer(minLength: 0)
             }
-        }
-        .menuRowPadding(vertical: T.space6)
-        .overlay(alignment: .bottom) { Divider().opacity(0.4).padding(.leading, 30) }
-    }
-
-    private var nativeDNSIPv6Row: some View {
-        let hasSnapshot = self.appViewModel.nativeDNSSnapshot != nil
-        let isOn = Binding(
-            get: { self.appViewModel.nativeDNSSnapshot?.dnsIPv6 ?? false },
-            set: { value in Task { await self.appViewModel.applyNativeDNSIPv6(value) } })
-        return VStack(alignment: .leading, spacing: T.space4) {
-            HStack(spacing: T.space8) {
-                self.settingsRowLabel(symbol: "network.badge.shield.half.filled", title: self.tr("ui.settings.dns_ipv6"))
-                    .layoutPriority(1)
-                Spacer(minLength: 0)
-                if self.appViewModel.isNativeDNSSaving {
-                    ProgressView().controlSize(.mini)
-                }
-                Toggle("", isOn: isOn)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .disabled(!hasSnapshot || self.appViewModel.isNativeDNSSaving || self.appViewModel.isQuickRuleSaving || self.appViewModel.isCoreSettingSyncing)
-            }
-            Text(self.tr("ui.settings.dns_ipv6_hint"))
-                .font(.app(size: T.FontSize.caption))
-                .foregroundStyle(self.nativeSecondaryLabel)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 26)
         }
         .menuRowPadding(vertical: T.space6)
     }

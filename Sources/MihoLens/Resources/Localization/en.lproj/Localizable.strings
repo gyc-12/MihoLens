@@ -76,9 +76,23 @@
 "ui.machine.local_label" = "Local";
 "ui.machine.remote_label" = "Remote";
 
-"ui.section.local_app_settings" = "App Settings (Local)";
 "ui.section.core_settings" = "Core Settings";
-"ui.section.core_settings_remote" = "Core Settings (Remote)";
+"ui.section.app_settings" = "App Settings";
+"ui.section.config_file" = "Configuration File";
+"ui.section.core_parameters" = "Core Parameters";
+"ui.section.display" = "Appearance & Display";
+"ui.section.panel_behavior" = "Panel Behavior";
+"ui.section.integration" = "Startup & Mac Integration";
+"ui.section.backup" = "Backup & Sync";
+"ui.settings.scope.yaml" = "Native YAML";
+"ui.settings.scope.this_mac" = "This Mac";
+"ui.settings.scope.local" = "Parameters and ports persist in the current config.";
+"ui.settings.scope.remote" = "Only the remote runtime changes. Local files stay unchanged.";
+"ui.settings.scope.app" = "Preferences stay outside the mihomo config.";
+"ui.settings.sniffer" = "Domain Sniffing";
+"ui.settings.backup_hint" = "Restoring replaces matching local configuration files.";
+"ui.settings.backup_remote" = "Switch to the local core to sync configuration files.";
+"ui.settings.test_url_hint" = "The panel uses this URL when a group has none.";
 
 "ui.quick.switch_config" = "Switch Config";
 "ui.quick.system_proxy" = "System Proxy";
@@ -119,10 +133,9 @@
 
 "ui.section.proxy_providers" = "Proxy Providers";
 "ui.section.proxy_groups" = "Proxy Groups";
-"ui.section.basic_settings" = "Basic Settings";
 "ui.section.proxy_ports" = "Proxy Ports";
 "ui.section.system_proxy_exceptions" = "Proxy Bypass";
-"ui.section.maintenance" = "Maintenance";
+"ui.section.maintenance" = "Core Maintenance";
 "ui.action.update_geo_database" = "Update Geo Database";
 "ui.action.open_project_homepage" = "Open Project Homepage";
 
@@ -871,12 +884,11 @@
 "ui.quick.applying" = "Applying";
 "ui.quick.terminal" = "Terminal";
 "ui.quick.tun_stack" = "TUN stack";
-"ui.section.config_and_terminal" = "Config & Terminal";
 "ui.settings.show_traffic_chart" = "Show Traffic Chart";
 "ui.settings.test_url" = "Default Latency Test URL";
 "ui.settings.test_url_saved" = "Default test URL saved";
 "ui.settings.test_url_invalid" = "Enter a valid HTTP or HTTPS test URL";
-"ui.settings.dns_ipv6" = "Native DNS IPv6 (dns.ipv6)";
+"ui.settings.dns_ipv6" = "Native DNS IPv6";
 "ui.settings.dns_ipv6_hint" = "Updates dns.ipv6 in the native YAML and reloads the core independently from top-level IPv6. Enable only on IPv6-capable networks to avoid AAAA timeouts.";
 "ui.settings.dns_ipv6_applied" = "Native dns.ipv6 saved and core reloaded";
 "ui.settings.dns_ipv6_saved_file" = "Native dns.ipv6 saved to config file";

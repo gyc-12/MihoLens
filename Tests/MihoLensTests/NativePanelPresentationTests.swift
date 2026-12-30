@@ -195,6 +195,25 @@ struct NativePanelPresentationTests {
     }
 
     @MainActor
+    @Test func settingsScopesIdentifyTheTargetAndFitThePanel() throws {
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        model.controller = "127.0.0.1:1"
+        #expect(SettingsScope.core.hintKey(isRemote: false) != SettingsScope.core.hintKey(isRemote: true))
+        #expect(SettingsScope.app.hintKey(isRemote: false) == SettingsScope.app.hintKey(isRemote: true))
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            for scope in SettingsScope.allCases {
+                let header = SettingsScopeHeader(scope: .constant(scope)).environmentObject(model)
+                let host = NSHostingView(rootView: header.frame(width: MenuBarLayoutTokens.contentWidth))
+                #expect(host.fittingSize.height > 28)
+                #expect(host.fittingSize.height <= 88)
+            }
+        }
+    }
+
+    @MainActor
     @Test func maintenanceRowsExposeAllNativeSettingsActions() {
         let kinds = MaintenanceRowKind.allCases
         #expect(kinds.map(\.titleKey) == [

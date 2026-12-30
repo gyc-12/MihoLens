@@ -8,6 +8,33 @@ import Testing
 @MainActor
 struct NativePanelVisualTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderSettingsScopesForVisualReview() throws {
+        let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        try self.populate(environment)
+        let model = environment.model
+        let machine = RemoteMachine(name: "HomeNAS", host: "127.0.0.2")
+        model.remoteMachineStore.addMachine(machine)
+        for remote in [false, true] {
+            model.remoteMachineStore.selectTarget(remote ? .remote(machine) : .local)
+            model.controller = remote ? "127.0.0.2:1" : "127.0.0.1:1"
+            for language in AppLanguage.allCases {
+                model.uiLanguage = language
+                for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+                    for scope in SettingsScope.allCases {
+                        let filename = "settings-\(scope)-\(remote ? "remote" : "local")-\(language.rawValue)-\(appearance).png"
+                        let content = SystemTabView(scope: .constant(scope)).padding(MenuBarLayoutTokens.panelInset)
+                        try self.render(content, model: model, size: CGSize(width: MenuBarLayoutTokens.panelWidth, height: 900),
+                                        scheme: scheme, path: directory.appendingPathComponent(filename))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
     func renderCachedIPQualityForVisualReview() throws {
         let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -337,13 +364,10 @@ struct NativePanelVisualTests {
                 model.activeMenuTab = .system
                 let systemLayout = PopoverLayoutModel(maxPanelHeight: 640, preferredPanelHeight: 640)
                 try self.render(MenuBarRootView(), model: model, size: CGSize(width: MenuBarLayoutTokens.panelWidth, height: 640),
-                                scheme: scheme, layout: systemLayout, scrollOffset: 340,
-                                path: directory.appendingPathComponent("scrolled-system-app-icon-\(suffix)"))
-                try self.render(MenuBarRootView(), model: model, size: CGSize(width: MenuBarLayoutTokens.panelWidth, height: 640),
                                 scheme: scheme, layout: systemLayout, scrollOffset: .greatestFiniteMagnitude,
                                 path: directory.appendingPathComponent("scrolled-system-\(suffix)"))
                 let expandedSystem = ScrollView {
-                    SystemTabView(isSecondaryPortsExpanded: true).padding(MenuBarLayoutTokens.panelInset)
+                    SystemTabView(scope: .constant(.core), isSecondaryPortsExpanded: true).padding(MenuBarLayoutTokens.panelInset)
                 }
                 try self.render(expandedSystem, model: model, size: CGSize(width: MenuBarLayoutTokens.panelWidth, height: 520),
                                 scheme: scheme, scrollOffset: .greatestFiniteMagnitude,

@@ -12,7 +12,8 @@ extension SystemTabView {
         return VStack(spacing: 0) {
             self.settingsCardHeader(self.tr("ui.section.proxy_ports"), symbol: "point.3.connected.trianglepath.dotted")
             VStack(alignment: .leading, spacing: Layout.space4) {
-                if self.appViewModel.settingsFailure == .lastProxyPort, let message = self.appViewModel.settingsErrorMessage {
+                if self.appViewModel.settingsFailure == .lastProxyPort,
+                   let message = self.appViewModel.settingsErrorMessage {
                     SheetNote(text: message, tint: self.nativeWarning, symbol: "exclamationmark.triangle.fill")
                 }
                 ForEach(visible, id: \.self) { kind in
@@ -31,9 +32,11 @@ extension SystemTabView {
                 }
             }
             .menuRowPadding(vertical: Layout.space4)
+            .disabled(!self.appViewModel.canEditCoreFlags)
+            Divider()
+            self.terminalProxyRow
         }
         .appSectionCard()
-        .disabled(!self.appViewModel.canEditCoreFlags)
     }
 
     private func portField(_ kind: ProxyPortKind) -> (titleKey: String, symbol: String, raw: Binding<String>) {
@@ -52,7 +55,8 @@ extension SystemTabView {
         let prompt = ports.placeholder(for: kind, language: self.language)
         let session = self.appViewModel.controllerSessionID
         let text = Binding(get: { ProxyPortsPresentation.displayText(field.raw.wrappedValue) }, set: { value in
-            guard self.appViewModel.isCurrentControllerSession(session), self.appViewModel.canEditControllerSettings else { return }
+            guard self.appViewModel.isCurrentControllerSession(session),
+                  self.appViewModel.canEditControllerSettings else { return }
             let stored = ProxyPortsPresentation.storedText(value)
             guard stored != field.raw.wrappedValue else { return }
             field.raw.wrappedValue = stored

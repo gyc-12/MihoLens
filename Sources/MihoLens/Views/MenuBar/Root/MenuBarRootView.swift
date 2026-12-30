@@ -54,6 +54,7 @@ struct MenuBarRootView: TranslatingView {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     @StateObject var rootViewModel: ProxyGroupsViewModel
+    @State private var settingsScope: SettingsScope = .core
     @State private var tabScrollOffsets = Dictionary(uniqueKeysWithValues: RootTab.allCases.map { ($0, PanelScrollOffset()) })
 
     init(rootViewModel: @autoclosure @escaping () -> ProxyGroupsViewModel = ProxyGroupsViewModel()) {
@@ -262,7 +263,7 @@ struct MenuBarRootView: TranslatingView {
         case .logs:
             LogsTabView().id(self.appViewModel.controllerSessionID)
         case .system:
-            SystemTabView()
+            SystemTabView(scope: self.$settingsScope)
         }
     }
 
