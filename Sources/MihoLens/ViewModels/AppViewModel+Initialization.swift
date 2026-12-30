@@ -113,7 +113,9 @@ extension AppViewModel {
         }
 
         self.startConfigDirectoryMonitoringIfNeeded()
-        if self.autoStartCore, !resumed {
+        let shouldStartCoreForRelaunch = self.defaults.bool(forKey: self.relaunchStartCoreOnceKey)
+        self.defaults.removeObject(forKey: self.relaunchStartCoreOnceKey)
+        if (self.autoStartCore || shouldStartCoreForRelaunch), !resumed {
             if !self.shouldDeferAutoStartForMissingManagedCore() {
                 self.autoStartTask = Task { [weak self] in
                     await self?.attemptAutoStartIfNeeded()

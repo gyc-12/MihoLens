@@ -309,4 +309,207 @@ struct QuitBehaviorTests {
         #expect(!manager.isRunning && manager.status == .stopped)
         #expect(BackgroundCoreRecord.read(in: directory) == nil)
     }
+
+    @Test func restartAppPanelOnlyHandsOffCoreAndSkipsSecondQuitPrompt() async throws {
+        let core = QuitTestCore()
+        let proxy = SimulatedProxy()
+        let env = try NativeRuleTestEnvironment(coreOverride: core, systemProxy: proxy)
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.isTunEnabled = true
+        try await model.enableManagedSystemProxy(host: "127.0.0.1", ports: self.ports)
+
+        let fakeAppURL = FileManager.default.temporaryDirectory.appendingPathComponent("MihoLens-RestartTest.app")
+        var relaunchedURL: URL?
+        var terminated = false
+
+        let ok = model.requestAppRestart(
+            ask: { impact in
+                let alert = model.restartAlert(impact)
+                #expect(alert.buttons.count == 3)
+                #expect(alert.buttons[0].title == model.tr("app.restart.action.panel_only"))
+                #expect(alert.buttons[1].title == model.tr("app.restart.action.panel_and_core"))
+                #expect(alert.buttons[2].keyEquivalent == "\u{1b}")
+                #expect(alert.informativeText.contains(model.tr("app.restart.proxy_detail")))
+                #expect(alert.informativeText.contains(model.tr("app.restart.tun_detail")))
+                return .panelOnly
+            },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { relaunchedURL = $0 },
+            terminate: { terminated = true })
+
+        #expect(ok && terminated && relaunchedURL == fakeAppURL)
+        #expect(model.isRestartingApp && model.didLeaveCoreRunning)
+        #expect(!env.defaults.bool(forKey: model.relaunchStartCoreOnceKey))
+        #expect(!env.defaults.bool(forKey: model.relaunchTunEnabledOnceKey))
+        #expect(core.handoff?.proxy?.ports == self.ports)
+
+        let delegate = MihoLensAppDelegate(appViewModel: model) { _ in
+            Issue.record("Restart must not show a second quit confirmation prompt")
+            return false
+        }
+        #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
+
+        model.shutdownForTermination()
+        #expect(!core.stopped && core.isRunning)
+        #expect(proxy.snapshot.current == self.ports)
+    }
+
+    @Test func restartAppPanelAndCoreStopsCoreAndSeedsOneShotRecovery() async throws {
+        let core = QuitTestCore()
+        let proxy = SimulatedProxy()
+        let env = try NativeRuleTestEnvironment(coreOverride: core, systemProxy: proxy)
+        let model = env.model
+        defer { model.cancelOwnedTasks(); env.clean() }
+        model.autoStartCore = false
+        model.isTunEnabled = true
+        try await model.enableManagedSystemProxy(host: "127.0.0.1", ports: self.ports)
+
+        let fakeAppURL = FileManager.default.temporaryDirectory.appendingPathComponent("MihoLens-RestartFull.app")
+        var terminated = false
+        let ok = model.requestAppRestart(
+            ask: { _ in .panelAndCore },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in },
+            terminate: { terminated = true })
+
+        #expect(ok && terminated && model.isRestartingApp && !model.didLeaveCoreRunning)
+        #expect(env.defaults.bool(forKey: model.relaunchStartCoreOnceKey))
+        #expect(env.defaults.bool(forKey: model.relaunchTunEnabledOnceKey))
+
+        model.shutdownForTermination()
+        #expect(core.stopped && !core.isRunning)
+        #expect(proxy.snapshot.current == nil)
+        #expect(env.defaults.bool(forKey: model.systemProxyEnabledOnQuitKey))
+
+        let nextEnv = try NativeRuleTestEnvironment(defaults: env.defaults)
+        defer { nextEnv.model.cancelOwnedTasks(); nextEnv.clean() }
+        nextEnv.model.seedCoreFeatureRecoveryFromPersistedQuitState()
+        let recovery = try #require(nextEnv.model.pendingCoreFeatureRecoveryState)
+        #expect(recovery.systemProxyEnabled && recovery.tunEnabled)
+        #expect(!env.defaults.bool(forKey: nextEnv.model.systemProxyEnabledOnQuitKey))
+        #expect(!env.defaults.bool(forKey: nextEnv.model.relaunchTunEnabledOnceKey))
+    }
+
+    @Test func restartAppWhenCoreStoppedOffersTwoButtonsWithoutAutoStartFlag() throws {
+        let env = try NativeRuleTestEnvironment()
+        defer { env.model.cancelOwnedTasks(); env.clean() }
+        let model = env.model
+        let fakeAppURL = FileManager.default.temporaryDirectory.appendingPathComponent("MihoLens-Stopped.app")
+        var terminated = false
+        let ok = model.requestAppRestart(
+            ask: { impact in
+                #expect(impact.localPID == nil)
+                let alert = model.restartAlert(impact)
+                #expect(alert.buttons.count == 2)
+                #expect(alert.buttons[0].title == model.tr("app.restart.action.panel"))
+                #expect(alert.buttons[1].keyEquivalent == "\u{1b}")
+                #expect(alert.informativeText == model.tr("app.restart.stopped_detail"))
+                return .panelAndCore
+            },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in },
+            terminate: { terminated = true })
+        #expect(ok && terminated && !model.didLeaveCoreRunning)
+        #expect(!env.defaults.bool(forKey: model.relaunchStartCoreOnceKey))
+        #expect(!env.defaults.bool(forKey: model.relaunchTunEnabledOnceKey))
+    }
+
+    @Test func restartAppCancelsSafelyOnBusyUnavailableChangedHandoffOrLaunchFailure() throws {
+        let core = QuitTestCore()
+        let env = try NativeRuleTestEnvironment(coreOverride: core)
+        defer { env.model.cancelOwnedTasks(); env.clean() }
+        let model = env.model
+        let fakeAppURL = FileManager.default.temporaryDirectory.appendingPathComponent("MihoLens-Guard.app")
+        var warnings: [String] = []
+        var terminated = false
+
+        // Busy
+        model.coreActionState = .starting
+        #expect(!model.requestAppRestart(
+            ask: { _ in Issue.record("Unexpected prompt while busy"); return .panelOnly },
+            warn: { warnings.append($0) },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in },
+            terminate: { terminated = true }))
+        model.coreActionState = .idle
+
+        // Non-.app bundle
+        #expect(!model.requestAppRestart(
+            ask: { _ in Issue.record("Unexpected prompt without .app bundle"); return .panelOnly },
+            warn: { warnings.append($0) },
+            bundleURLProvider: { nil },
+            scheduleRelaunch: { _ in },
+            terminate: { terminated = true }))
+
+        // State changed while alert open
+        #expect(!model.requestAppRestart(
+            ask: { _ in core.status = .running(pid: 999); return .panelOnly },
+            warn: { warnings.append($0) },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in },
+            terminate: { terminated = true }))
+
+        // Handoff failure on panelOnly
+        core.handoffError = BackgroundCoreHandoffFailure.identityUnverified
+        #expect(!model.requestAppRestart(
+            ask: { _ in .panelOnly },
+            warn: { warnings.append($0) },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in Issue.record("Must not schedule relaunch when handoff fails") },
+            terminate: { terminated = true }))
+        core.handoffError = nil
+
+        // Relaunch spawn failure on panelAndCore rolls back one-shot flags
+        model.isTunEnabled = true
+        #expect(!model.requestAppRestart(
+            ask: { _ in .panelAndCore },
+            warn: { warnings.append($0) },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in throw AppRelaunchError.launchFailed },
+            terminate: { terminated = true }))
+        #expect(!env.defaults.bool(forKey: model.relaunchStartCoreOnceKey))
+        #expect(!env.defaults.bool(forKey: model.relaunchTunEnabledOnceKey))
+
+        // Relaunch spawn failure on panelOnly rolls back didLeaveCoreRunning
+        #expect(!model.requestAppRestart(
+            ask: { _ in .panelOnly },
+            warn: { warnings.append($0) },
+            bundleURLProvider: { fakeAppURL },
+            scheduleRelaunch: { _ in throw AppRelaunchError.launchFailed },
+            terminate: { terminated = true }))
+
+        #expect(!terminated && !model.isRestartingApp && !model.didLeaveCoreRunning)
+        #expect(warnings == [
+            "app.quit.busy",
+            "app.restart.unavailable",
+            "app.restart.changed",
+            "app.restart.handoff_failed",
+            "app.restart.launch_failed",
+            "app.restart.launch_failed",
+        ])
+    }
+
+    @Test func appRelauncherValidatesAppBundleAndUsesPositionalArguments() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("miholens-relaunch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let appDir = root.appendingPathComponent("MihoLens Test 'Quote'.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        let plainFile = root.appendingPathComponent("MihoLens.bin")
+        try Data("stub".utf8).write(to: plainFile)
+
+        #expect(AppRelauncher.resolvedAppBundleURL(from: appDir) == appDir.standardizedFileURL)
+        #expect(AppRelauncher.resolvedAppBundleURL(from: plainFile) == nil)
+        #expect(AppRelauncher.resolvedAppBundleURL(from: root) == nil)
+
+        let args = AppRelauncher.relaunchArguments(waitingForPID: 4321, bundleURL: appDir)
+        #expect(args.count == 5)
+        #expect(args[0] == "-c")
+        #expect(!args[1].contains(appDir.path))
+        #expect(args[3] == "4321")
+        #expect(args[4] == appDir.path)
+    }
 }

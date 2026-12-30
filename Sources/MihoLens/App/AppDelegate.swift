@@ -63,6 +63,7 @@ final class MihoLensAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if self.appViewModel.isRestartingApp { return .terminateNow }
         let event = NSAppleEventManager.shared().currentAppleEvent
         let reason = event?.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason))
             ?? event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))

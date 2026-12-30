@@ -352,7 +352,8 @@ final class StatusItemController: NSObject {
 
     static func makeQuickMenuItems(
         appViewModel: AppViewModel,
-        onOpenPanel: @escaping @MainActor () -> Void) -> [CompactMenuItem]
+        onOpenPanel: @escaping @MainActor () -> Void,
+        onRestartApp: (@MainActor () -> Void)? = nil) -> [CompactMenuItem]
     {
         let modeEntries: [(CoreMode, String)] = [
             (.rule, "ui.mode.rule"),
@@ -442,6 +443,13 @@ final class StatusItemController: NSObject {
         }
 
         items.append(.separator)
+        items.append(.action(appViewModel.tr("ui.action.restart_app"), symbol: "arrow.clockwise.circle") {
+            if let onRestartApp {
+                onRestartApp()
+            } else {
+                appViewModel.requestAppRestart()
+            }
+        })
         items.append(.action(appViewModel.tr("ui.action.quit"), role: .destructive, symbol: "power") {
             Task { await appViewModel.quitApp() }
         })
@@ -449,9 +457,16 @@ final class StatusItemController: NSObject {
     }
 
     private func presentStatusItemQuickMenu(relativeTo button: NSStatusBarButton) {
-        let compactMenu = CompactMenu(items: Self.makeQuickMenuItems(appViewModel: self.appViewModel) { [weak self] in
-            self?.presentPopover()
-        })
+        let compactMenu = CompactMenu(items: Self.makeQuickMenuItems(
+            appViewModel: self.appViewModel,
+            onOpenPanel: { [weak self] in
+                self?.presentPopover()
+            },
+            onRestartApp: { [weak self] in
+                guard let self else { return }
+                self.appViewModel.requestAppRestart(
+                    suspendPanels: { self.suspendForQuitConfirmation() })
+            }))
         withExtendedLifetime(compactMenu) {
             _ = compactMenu.popUp(below: button)
         }

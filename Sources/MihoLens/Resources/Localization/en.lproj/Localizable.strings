@@ -19,6 +19,7 @@
 "ui.header.status.stopped" = "Stopped";
 
 "ui.action.stop" = "Stop";
+"ui.action.restart_app" = "Restart App…";
 "ui.action.quit" = "Quit";
 "ui.action.test_latency" = "Test Latency";
 "ui.action.show_hidden_proxy_groups" = "Show hidden proxy groups";
@@ -188,6 +189,19 @@
 "app.quit.handoff_failed" = "MihoLens couldn’t safely leave the local core running. Try again, or choose Stop Local Core under Settings → When Quitting.";
 "log.quit.core_handoff_failed" = "Local core handoff failed; quit cancelled (%@).";
 "app.quit.profile_changed" = "The background core is running, but its profile changed or is missing. Select a profile and restart the core to reconnect.";
+"app.restart.title" = "Restart MihoLens?";
+"app.restart.action.panel_only" = "Restart Panel Only";
+"app.restart.action.panel_and_core" = "Restart Panel & Core";
+"app.restart.action.panel" = "Restart App";
+"app.restart.running_detail" = "Restart only the panel while keeping the local mihomo core running without dropping connections, or restart both the panel and local core.";
+"app.restart.stopped_detail" = "The local core isn’t running. MihoLens will restart the panel only.";
+"app.restart.proxy_detail" = "System proxy stays unchanged when restarting the panel only; restarting the core will pause and restore it.";
+"app.restart.tun_detail" = "Local TUN stays active when restarting the panel only; restarting the core will briefly interrupt and restore TUN.";
+"app.restart.cancelled" = "Restart Cancelled";
+"app.restart.changed" = "The core or proxy state changed. Please confirm again.";
+"app.restart.handoff_failed" = "MihoLens couldn’t safely leave the local core running. Try again, or choose Restart Panel & Core.";
+"app.restart.unavailable" = "Automatic restart is only available when running from a .app bundle.";
+"app.restart.launch_failed" = "Couldn’t schedule relaunch. MihoLens was not terminated; please try again.";
 "ui.settings.launch_at_login" = "Start at Login";
 "ui.settings.menu_bar_style" = "Menu Bar Style";
 "ui.settings.language" = "UI Language";

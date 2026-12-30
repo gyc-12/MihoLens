@@ -481,11 +481,13 @@ extension AppViewModel {
     func seedCoreFeatureRecoveryFromPersistedQuitState() {
         let wasSystemProxyEnabled = defaults.bool(forKey: systemProxyEnabledOnQuitKey)
         defaults.removeObject(forKey: systemProxyEnabledOnQuitKey)
-        guard wasSystemProxyEnabled else { return }
+        let wasTunEnabledOnRelaunch = defaults.bool(forKey: relaunchTunEnabledOnceKey)
+        defaults.removeObject(forKey: relaunchTunEnabledOnceKey)
+        guard wasSystemProxyEnabled || wasTunEnabledOnRelaunch else { return }
         guard pendingCoreFeatureRecoveryState == nil else { return }
         pendingCoreFeatureRecoveryState = CoreFeatureRecoveryState(
-            systemProxyEnabled: true,
-            tunEnabled: false)
+            systemProxyEnabled: wasSystemProxyEnabled,
+            tunEnabled: wasTunEnabledOnRelaunch)
     }
 
     func restoreCoreFeaturesAfterStartupIfNeeded() async {

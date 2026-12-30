@@ -79,6 +79,7 @@ final class AppViewModel: ObservableObject {
         didSet { self.defaults.set(self.quitBehavior.rawValue, forKey: Self.quitBehaviorKey) }
     }
     var isAskingToQuit = false
+    var isRestartingApp = false
     var didLeaveCoreRunning = false
     var backgroundCoreNeedsRestart = false
     private static let autoCloseConnectionsKey = "miholens.proxy.auto_close_connections_on_switch"
@@ -569,6 +570,8 @@ final class AppViewModel: ObservableObject {
     let lastSuccessfulConfigPathKey = "miholens.last.success.config.path"
     let editableSettingsSnapshotKey = "miholens.settings.editable.snapshot.v1"
     let systemProxyEnabledOnQuitKey = "miholens.system_proxy.enabled_on_quit"
+    let relaunchStartCoreOnceKey = "miholens.relaunch.start_core_once"
+    let relaunchTunEnabledOnceKey = "miholens.relaunch.tun_enabled_once"
     let systemProxyExceptionsKey = "miholens.system_proxy.exceptions.v1"
     var tunProcessAwaitingRestart: CoreLifecycleStatus?
     let ssidStrategyRulesKey = "miholens.ssid.strategy.rules.v1"

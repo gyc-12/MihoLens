@@ -19,6 +19,7 @@
 "ui.header.status.stopped" = "已停止";
 
 "ui.action.stop" = "停止";
+"ui.action.restart_app" = "重启应用…";
 "ui.action.quit" = "退出";
 "ui.action.test_latency" = "延迟测试";
 "ui.action.show_hidden_proxy_groups" = "显示 hidden 代理组";
@@ -190,6 +191,19 @@
 "app.quit.handoff_failed" = "无法安全保留本机内核，MihoLens 尚未退出。请重试，或在「设置 → 退出方式」中选择「同时停止内核」。";
 "log.quit.core_handoff_failed" = "本机内核交接失败，已取消退出（%@）。";
 "app.quit.profile_changed" = "后台内核仍在运行，但配置文件已变更或缺失。请重新选择配置并重启内核后再连接。";
+"app.restart.title" = "重启 MihoLens？";
+"app.restart.action.panel_only" = "仅重启面板";
+"app.restart.action.panel_and_core" = "重启面板与内核";
+"app.restart.action.panel" = "重启应用";
+"app.restart.running_detail" = "可仅重启面板（保留本机 mihomo 内核继续运行，不断开现有连接），或同时重启面板与本机内核。";
+"app.restart.stopped_detail" = "本机内核未运行，本次将重新启动 MihoLens 面板。";
+"app.restart.proxy_detail" = "仅重启面板时系统代理保持不变；同时重启内核时会先关闭再按原状态恢复。";
+"app.restart.tun_detail" = "仅重启面板时本机 TUN 保持工作；同时重启内核时 TUN 会短暂中断后恢复。";
+"app.restart.cancelled" = "已取消重启";
+"app.restart.changed" = "内核或代理状态已变化。请重新确认重启。";
+"app.restart.handoff_failed" = "无法安全保留本机内核，MihoLens 尚未重启。请重试，或选择「重启面板与内核」。";
+"app.restart.unavailable" = "当前未从 .app 应用包运行，无法自动重启应用。";
+"app.restart.launch_failed" = "无法启动重启进程，MihoLens 尚未退出，请稍后重试。";
 "ui.settings.launch_at_login" = "开机自启";
 "ui.settings.menu_bar_style" = "状态栏样式";
 "ui.settings.language" = "界面语言";

@@ -697,12 +697,15 @@ struct NativePanelPresentationTests {
         model.currentMode = .global
         model.isSystemProxyEnabled = true
         var opened = false
-        let menu = CompactMenu(items: StatusItemController.makeQuickMenuItems(appViewModel: model) {
-            opened = true
-        })
+        var restarted = false
+        let menu = CompactMenu(items: StatusItemController.makeQuickMenuItems(
+            appViewModel: model,
+            onOpenPanel: { opened = true },
+            onRestartApp: { restarted = true }))
 
         let titles = menu.menu.items.filter { !$0.isSeparatorItem }.map(\.title)
         #expect(titles.first == model.tr("ui.action.open_panel"))
+        #expect(titles.dropLast().last == model.tr("ui.action.restart_app"))
         #expect(titles.last == model.tr("ui.action.quit"))
         let globalItem = try #require(menu.menu.items.first { $0.title == model.tr("ui.mode.global") })
         let ruleItem = try #require(menu.menu.items.first { $0.title == model.tr("ui.mode.rule") })
@@ -712,6 +715,10 @@ struct NativePanelPresentationTests {
 
         menu.performAction(at: 0)
         #expect(opened)
+        if let restartIndex = menu.menu.items.firstIndex(where: { $0.title == model.tr("ui.action.restart_app") }) {
+            menu.performAction(at: restartIndex)
+        }
+        #expect(restarted)
         #expect(StatusItemController.isStatusItemContextEvent(.rightMouseUp, modifiers: []))
         #expect(StatusItemController.isStatusItemContextEvent(.leftMouseUp, modifiers: .control))
         #expect(!StatusItemController.isStatusItemContextEvent(.leftMouseUp, modifiers: []))

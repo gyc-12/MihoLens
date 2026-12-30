@@ -9,6 +9,11 @@ enum QuitBehavior: String, CaseIterable {
     }
 }
 
+enum AppRestartChoice: Equatable {
+    case panelOnly
+    case panelAndCore
+}
+
 struct QuitImpact: Equatable {
     let behavior: QuitBehavior
     let localPID: Int32?
@@ -102,21 +107,152 @@ extension AppViewModel {
         // NSAlert runs a nested run loop: a core can have exited or changed while it was open.
         guard self.canConfirmQuit, self.quitImpact == impact else { return cancel("app.quit.changed") }
         if impact.keepRunning, let pid = impact.localPID {
-            guard let manager = self.processManager as? any BackgroundCoreManaging else {
-                return cancelHandoff(.unavailable)
-            }
-            let digest = self.appliedProviderConfig.flatMap { config -> Data? in
-                guard config.status == .running(pid: pid) else { return nil }
-                return BackgroundCoreContext.digest(url: config.url, data: config.data)
-            }
             do {
-                try manager.leaveRunning(pid: pid, context: .init(configDigest: digest, proxy: impact.localProxy))
-                self.didLeaveCoreRunning = true
+                try self.handoffLocalCore(pid: pid, proxy: impact.localProxy)
             } catch {
                 return cancelHandoff(error as? BackgroundCoreHandoffFailure)
             }
         }
         accepted = true
+        return true
+    }
+
+    private func handoffLocalCore(pid: Int32, proxy: ManagedProxyTarget?) throws {
+        guard let manager = self.processManager as? any BackgroundCoreManaging else {
+            throw BackgroundCoreHandoffFailure.unavailable
+        }
+        let digest = self.appliedProviderConfig.flatMap { config -> Data? in
+            guard config.status == .running(pid: pid) else { return nil }
+            return BackgroundCoreContext.digest(url: config.url, data: config.data)
+        }
+        try manager.leaveRunning(pid: pid, context: .init(configDigest: digest, proxy: proxy))
+        self.didLeaveCoreRunning = true
+    }
+
+    func restartAlert(_ impact: QuitImpact) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = self.tr("app.restart.title")
+        var details: [String] = []
+        if impact.localPID != nil {
+            details.append(self.tr("app.restart.running_detail"))
+            if impact.localProxy != nil {
+                details.append(self.tr("app.restart.proxy_detail"))
+            }
+            if impact.localTun {
+                details.append(self.tr("app.restart.tun_detail"))
+            }
+            if impact.remoteSelected {
+                details.append(self.tr("app.quit.remote"))
+            }
+            alert.addButton(withTitle: self.tr("app.restart.action.panel_only"))
+            alert.addButton(withTitle: self.tr("app.restart.action.panel_and_core"))
+            alert.addButton(withTitle: self.tr("ui.action.cancel")).keyEquivalent = "\u{1b}"
+        } else {
+            details.append(self.tr("app.restart.stopped_detail"))
+            if impact.remoteSelected {
+                details.append(self.tr("app.quit.remote"))
+            }
+            alert.addButton(withTitle: self.tr("app.restart.action.panel"))
+            alert.addButton(withTitle: self.tr("ui.action.cancel")).keyEquivalent = "\u{1b}"
+        }
+        alert.informativeText = details.joined(separator: "\n")
+        return alert
+    }
+
+    private func askToRestart(_ impact: QuitImpact) -> AppRestartChoice? {
+        let alert = self.restartAlert(impact)
+        self.prepareModalWindowPresentation()
+        self.configureModalWindow(alert.window)
+        let response = alert.runModal()
+        if impact.localPID != nil {
+            switch response {
+            case .alertFirstButtonReturn: return .panelOnly
+            case .alertSecondButtonReturn: return .panelAndCore
+            default: return nil
+            }
+        }
+        return response == .alertFirstButtonReturn ? .panelOnly : nil
+    }
+
+    @discardableResult
+    func requestAppRestart(
+        ask: ((QuitImpact) -> AppRestartChoice?)? = nil,
+        warn: ((String) -> Void)? = nil,
+        suspendPanels: () -> QuitPanelSuspension? = { nil },
+        bundleURLProvider: () -> URL? = { AppRelauncher.resolvedAppBundleURL() },
+        scheduleRelaunch: (URL) throws -> Void = { try AppRelauncher.scheduleRelaunch(of: $0) },
+        terminate: () -> Void = { NSApplication.shared.terminate(nil) }) -> Bool
+    {
+        guard !self.isAskingToQuit else { return false }
+        self.isAskingToQuit = true
+        let suspension = suspendPanels()
+        var accepted = false
+        defer {
+            self.isAskingToQuit = false
+            if !accepted { suspension?.restore() }
+        }
+
+        func cancel(_ key: String) -> Bool {
+            if let warn {
+                warn(key)
+            } else {
+                self.runModalAlert(
+                    style: .warning,
+                    message: self.tr("app.restart.cancelled"),
+                    informative: self.tr(key),
+                    buttons: [self.tr("ui.action.ok")])
+            }
+            return false
+        }
+
+        guard self.canConfirmQuit else { return cancel("app.quit.busy") }
+        guard let bundleURL = bundleURLProvider() else { return cancel("app.restart.unavailable") }
+
+        let impact = self.quitImpact
+        guard let rawChoice = ask?(impact) ?? self.askToRestart(impact) else { return false }
+        // NSAlert runs a nested run loop: core or proxy state can change while the prompt is open.
+        guard self.canConfirmQuit, self.quitImpact == impact else { return cancel("app.restart.changed") }
+
+        let choice: AppRestartChoice = impact.localPID == nil ? .panelOnly : rawChoice
+        switch choice {
+        case .panelOnly:
+            self.defaults.removeObject(forKey: self.relaunchStartCoreOnceKey)
+            self.defaults.removeObject(forKey: self.relaunchTunEnabledOnceKey)
+            if let pid = impact.localPID {
+                do {
+                    try self.handoffLocalCore(pid: pid, proxy: impact.localProxy)
+                } catch {
+                    let failure = error as? BackgroundCoreHandoffFailure
+                    self.appendLog(level: "error", message: self.tr("log.quit.core_handoff_failed", failure?.rawValue ?? "unknown"))
+                    return cancel("app.restart.handoff_failed")
+                }
+            }
+        case .panelAndCore:
+            self.didLeaveCoreRunning = false
+            self.defaults.set(true, forKey: self.relaunchStartCoreOnceKey)
+            if impact.localTun {
+                self.defaults.set(true, forKey: self.relaunchTunEnabledOnceKey)
+            } else {
+                self.defaults.removeObject(forKey: self.relaunchTunEnabledOnceKey)
+            }
+        }
+
+        do {
+            try scheduleRelaunch(bundleURL)
+        } catch {
+            self.defaults.removeObject(forKey: self.relaunchStartCoreOnceKey)
+            self.defaults.removeObject(forKey: self.relaunchTunEnabledOnceKey)
+            if self.didLeaveCoreRunning {
+                self.didLeaveCoreRunning = false
+                _ = self.resumeBackgroundCoreIfPresent()
+            }
+            return cancel("app.restart.launch_failed")
+        }
+
+        self.isRestartingApp = true
+        accepted = true
+        terminate()
         return true
     }
 
