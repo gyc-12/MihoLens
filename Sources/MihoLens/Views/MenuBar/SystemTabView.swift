@@ -188,6 +188,9 @@ private struct AppIconOptionButton: View {
 struct SystemTabView: TranslatingView {
     @Binding var scope: SettingsScope
     @State private var showsWebDAV = false
+    @State private var showsAIAdvisor = false
+    @State private var aiAdvisorConfigured = false
+    @State private var aiAdvisorModel = ""
     @State private var snifferEditor: NativeSnifferSnapshot?
     enum ProxyCommandCopyTarget: Equatable {
         case local
@@ -650,17 +653,26 @@ struct SystemTabView: TranslatingView {
                 self.appearanceCard
                 self.behaviorCard
                 self.integrationCard
+                self.aiAdvisorCard
                 self.backupCard
             }
         }
         .sheet(isPresented: $showsWebDAV) {
             WebDAVSyncSheetView(defaults: appViewModel.defaults).environmentObject(appViewModel)
         }
+        .sheet(isPresented: $showsAIAdvisor) {
+            AIAdvisorSettingsSheetView(
+                defaults: appViewModel.defaults,
+                resolveProxyEndpoint: { await appViewModel.resolveAIAdvisorProxyEndpoint() },
+                onSaved: { self.refreshAIAdvisorStatus() })
+                .environmentObject(appViewModel)
+        }
         .sheet(item: $snifferEditor) { snapshot in
             SnifferSettingsSheetView(snapshot: snapshot).environmentObject(appViewModel)
         }
         .onAppear {
             self.testURLDraft = self.appViewModel.defaultHealthcheckURL
+            self.refreshAIAdvisorStatus()
         }
         .onChange(of: self.appViewModel.customHealthcheckURL) { _ in
             self.testURLDraft = self.appViewModel.defaultHealthcheckURL
@@ -1059,6 +1071,43 @@ extension SystemTabView {
             }
         }
         .appSectionCard()
+    }
+
+    private var aiAdvisorCard: some View {
+        VStack(spacing: 0) {
+            self.settingsCardHeader(self.tr("ui.section.ai_advisor"), symbol: "sparkles")
+            MaintenanceActionRow(
+                title: self.tr("ui.ai_advisor.entry_title"),
+                symbol: "sparkles",
+                tint: self.nativePurple,
+                isEnabled: true,
+                showsDivider: false,
+                subtitle: self.tr(self.aiAdvisorConfigured
+                    ? "ui.ai_advisor.entry_configured"
+                    : "ui.ai_advisor.entry_unconfigured"))
+            {
+                self.showsAIAdvisor = true
+            } trailing: {
+                HStack(spacing: T.space6) {
+                    if self.aiAdvisorConfigured, !self.aiAdvisorModel.isEmpty {
+                        SemanticTag(text: self.aiAdvisorModel, tint: self.nativeAccent, monospaced: true)
+                    } else {
+                        SemanticTag(
+                            text: self.tr("ui.ai_advisor.status_unconfigured"),
+                            tint: self.nativeSecondaryLabel,
+                            monospaced: false)
+                    }
+                    Image(systemName: "chevron.right").foregroundStyle(self.nativeSecondaryLabel)
+                }
+            }
+        }
+        .appSectionCard()
+    }
+
+    private func refreshAIAdvisorStatus() {
+        let state = AIAdvisorSettings.configuredState(in: self.appViewModel.defaults)
+        self.aiAdvisorConfigured = state.configured
+        self.aiAdvisorModel = state.model
     }
 
     private var appIconPickerSection: some View {

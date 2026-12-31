@@ -1,5 +1,11 @@
 import Foundation
 
+struct BatchAIUnlockDetailedOutcome: Equatable, Sendable {
+    let result: SiteCheckResult
+    let googleLocation: SiteCheckResult?
+    let observedIP: String?
+}
+
 enum BatchAIUnlockTarget: String, CaseIterable, Identifiable, Sendable {
     case geminiAndGoogle = "gemini_and_google"
     case googleLocation = "google_location"
@@ -8,21 +14,21 @@ enum BatchAIUnlockTarget: String, CaseIterable, Identifiable, Sendable {
 
     var id: Self { self }
 
-    var titleKey: String {
-        switch self {
-        case .geminiAndGoogle: "ui.batch_unlock.target.gemini_and_google"
-        case .googleLocation: "ui.batch_unlock.target.google_location"
-        case .chatGPT: "ui.batch_unlock.target.chatgpt"
-        case .claude: "ui.batch_unlock.target.claude"
-        }
-    }
-
     var displayName: String {
         switch self {
         case .geminiAndGoogle: "Gemini + Google"
         case .googleLocation: "Google Geo"
         case .chatGPT: "ChatGPT"
         case .claude: "Claude"
+        }
+    }
+
+    var verificationDomain: String {
+        switch self {
+        case .geminiAndGoogle: "gemini.google.com"
+        case .googleLocation: "www.youtube.com"
+        case .chatGPT: "chatgpt.com"
+        case .claude: "claude.ai"
         }
     }
 
@@ -39,30 +45,42 @@ enum BatchAIUnlockTarget: String, CaseIterable, Identifiable, Sendable {
         self == .geminiAndGoogle || self == .googleLocation
     }
 
-    func checkOutcome(
+    func checkDetailedOutcome(
         proxy: URL,
         fetch: @escaping @Sendable (URL, String) async throws -> GeminiPage = GeminiRegionProbe.fetchPage) async
-        -> (result: SiteCheckResult, googleLocation: SiteCheckResult?)
+        -> BatchAIUnlockDetailedOutcome
     {
         switch self {
         case .geminiAndGoogle:
             async let gemini = GeminiRegionProbe.check(proxy: proxy, fetch: fetch)
             async let google = GeminiRegionProbe.checkGoogleLocation(proxy: proxy, fetch: fetch)
-            return await (gemini, google)
+            return await BatchAIUnlockDetailedOutcome(result: gemini, googleLocation: google, observedIP: nil)
         case .googleLocation:
-            return await (GeminiRegionProbe.checkGoogleLocation(proxy: proxy, fetch: fetch), nil)
+            let google = await GeminiRegionProbe.checkGoogleLocation(proxy: proxy, fetch: fetch)
+            return BatchAIUnlockDetailedOutcome(result: google, googleLocation: nil, observedIP: nil)
         case .chatGPT:
-            return await (GeminiRegionProbe.checkChatGPT(proxy: proxy, fetch: fetch), nil)
+            let outcome = await GeminiRegionProbe.checkChatGPTWithObservation(proxy: proxy, fetch: fetch)
+            return BatchAIUnlockDetailedOutcome(result: outcome.result, googleLocation: nil, observedIP: outcome.observedIP)
         case .claude:
-            return await (NetworkDiagnosticsProbe.checkClaude(proxy: proxy, fetch: fetch), nil)
+            let outcome = await NetworkDiagnosticsProbe.checkClaudeWithObservation(proxy: proxy, fetch: fetch)
+            return BatchAIUnlockDetailedOutcome(result: outcome.result, googleLocation: nil, observedIP: outcome.observedIP)
         }
+    }
+
+    func checkOutcome(
+        proxy: URL,
+        fetch: @escaping @Sendable (URL, String) async throws -> GeminiPage = GeminiRegionProbe.fetchPage) async
+        -> (result: SiteCheckResult, googleLocation: SiteCheckResult?)
+    {
+        let detailed = await self.checkDetailedOutcome(proxy: proxy, fetch: fetch)
+        return (detailed.result, detailed.googleLocation)
     }
 
     func check(
         proxy: URL,
         fetch: @escaping @Sendable (URL, String) async throws -> GeminiPage = GeminiRegionProbe.fetchPage) async -> SiteCheckResult
     {
-        await self.checkOutcome(proxy: proxy, fetch: fetch).result
+        await self.checkDetailedOutcome(proxy: proxy, fetch: fetch).result
     }
 }
 
@@ -234,15 +252,22 @@ enum BatchUnlockCandidateBuilder {
             skippedBuiltInCount: skippedBuiltIn)
     }
 
-    static func sortedItems(_ items: [BatchUnlockNodeItem]) -> [BatchUnlockNodeItem] {
-        items.sorted { lhs, rhs in
+    static func sortedItems(_ items: [BatchUnlockNodeItem], latencies: [String: Int] = [:]) -> [BatchUnlockNodeItem] {
+        let useRealLatency = !latencies.isEmpty
+        return items.sorted { lhs, rhs in
             if lhs.status.sortTier != rhs.status.sortTier {
                 return lhs.status.sortTier < rhs.status.sortTier
             }
-            if lhs.status.isUnlocked, rhs.status.isUnlocked,
-               let lms = lhs.status.elapsedMs, let rms = rhs.status.elapsedMs, lms != rms
-            {
-                return lms < rms
+            if lhs.status.isUnlocked, rhs.status.isUnlocked {
+                if useRealLatency {
+                    let lDelay = latencies[lhs.nodeName].flatMap { $0 > 0 ? $0 : nil } ?? Int.max
+                    let rDelay = latencies[rhs.nodeName].flatMap { $0 > 0 ? $0 : nil } ?? Int.max
+                    if lDelay != rDelay { return lDelay < rDelay }
+                } else {
+                    let lms = lhs.status.elapsedMs ?? Int.max
+                    let rms = rhs.status.elapsedMs ?? Int.max
+                    if lms != rms { return lms < rms }
+                }
             }
             return lhs.orderIndex < rhs.orderIndex
         }
@@ -274,6 +299,11 @@ struct BatchUnlockProviderSnapshot: Equatable {
             // A group can include nested groups and dynamically selected provider nodes.
             self.versions = providers.mapValues(\.updatedAt)
         }
+    }
+
+    init(source: BatchUnlockSource, relatedProviders: [String: ProviderDetail]) {
+        self.source = source
+        self.versions = relatedProviders.mapValues(\.updatedAt)
     }
 
     func matches(_ providers: [String: ProviderDetail]) -> Bool {
@@ -323,6 +353,13 @@ enum BatchAIUnlockEvent: Equatable, Sendable {
     case running(workerCount: Int)
     case nodeChecking(nodeName: String)
     case nodeCompleted(nodeName: String, result: SiteCheckResult, googleLocation: SiteCheckResult? = nil, elapsedMs: Int)
+}
+
+enum BatchAIUnlockDetailedEvent: Equatable, Sendable {
+    case startingCore
+    case running(workerCount: Int)
+    case nodeChecking(nodeName: String)
+    case nodeCompleted(nodeName: String, outcome: BatchAIUnlockDetailedOutcome, elapsedMs: Int)
 }
 
 enum BatchAIUnlockError: Error, Equatable, Sendable {
@@ -405,6 +442,42 @@ struct BatchAIUnlockProbe: Sendable {
         fetch: @escaping @Sendable (URL, String) async throws -> GeminiPage = GeminiRegionProbe.fetchPage,
         onEvent: @escaping @Sendable (BatchAIUnlockEvent) async -> Void) async throws
     {
+        try await self.runDetailed(
+            configData: configData,
+            nodes: nodes,
+            target: target,
+            selectedNodes: selectedNodes,
+            providerName: providerName,
+            concurrency: concurrency,
+            fetch: fetch)
+        { event in
+            switch event {
+            case .startingCore:
+                await onEvent(.startingCore)
+            case let .running(workerCount):
+                await onEvent(.running(workerCount: workerCount))
+            case let .nodeChecking(nodeName):
+                await onEvent(.nodeChecking(nodeName: nodeName))
+            case let .nodeCompleted(nodeName, outcome, elapsedMs):
+                await onEvent(.nodeCompleted(
+                    nodeName: nodeName,
+                    result: outcome.result,
+                    googleLocation: outcome.googleLocation,
+                    elapsedMs: elapsedMs))
+            }
+        }
+    }
+
+    func runDetailed(
+        configData: Data,
+        nodes: [String],
+        target: BatchAIUnlockTarget,
+        selectedNodes: [String: String] = [:],
+        providerName: String? = nil,
+        concurrency: Int = defaultConcurrency,
+        fetch: @escaping @Sendable (URL, String) async throws -> GeminiPage = GeminiRegionProbe.fetchPage,
+        onEvent: @escaping @Sendable (BatchAIUnlockDetailedEvent) async -> Void) async throws
+    {
         let runner = IsolatedBatchProbeRunner(
             binary: self.binary,
             home: self.home,
@@ -420,10 +493,13 @@ struct BatchAIUnlockProbe: Sendable {
             concurrency: concurrency,
             forceIPv6: false,
             probeNode: { _, proxyURL in
-                await target.checkOutcome(proxy: proxyURL, fetch: fetch)
+                await target.checkDetailedOutcome(proxy: proxyURL, fetch: fetch)
             },
             onSwitchError: { _, _ in
-                (.unreachable, target == .geminiAndGoogle ? .unreachable : nil)
+                BatchAIUnlockDetailedOutcome(
+                    result: .unreachable,
+                    googleLocation: target == .geminiAndGoogle ? .unreachable : nil,
+                    observedIP: nil)
             },
             onLifecycle: { event in
                 switch event {
@@ -436,11 +512,7 @@ struct BatchAIUnlockProbe: Sendable {
                 }
             },
             onNodeCompleted: { nodeName, outcome, elapsedMs in
-                await onEvent(.nodeCompleted(
-                    nodeName: nodeName,
-                    result: outcome.result,
-                    googleLocation: outcome.googleLocation,
-                    elapsedMs: elapsedMs))
+                await onEvent(.nodeCompleted(nodeName: nodeName, outcome: outcome, elapsedMs: elapsedMs))
             })
     }
 }

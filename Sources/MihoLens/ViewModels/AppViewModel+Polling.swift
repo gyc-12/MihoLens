@@ -481,6 +481,9 @@ extension AppViewModel {
         for provider in providerLookup.values {
             for node in provider.proxies ?? [] {
                 names.insert(node.name)
+                if let dialer = node.dialerProxy, dialers[node.name] == nil {
+                    dialers[node.name] = dialer
+                }
                 if !node.latencyHistory.isEmpty, delaySamples[node.name] == nil {
                     delaySamples[node.name] = node.latencyHistory
                 }

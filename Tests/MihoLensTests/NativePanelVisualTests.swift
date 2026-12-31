@@ -46,11 +46,18 @@ struct NativePanelVisualTests {
         let selection = BatchUnlockCandidateBuilder.candidates(from: group.all, timedOutNodes: ["Timeout"], skipTimedOut: true)
         let run = BatchIPQualityRun(model: model, source: .group(group.name), selection: selection, skipTimedOut: true, includeIPv6: false)
         let report = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.5","countryCode":"HK","fraudScore":9}"#.utf8)))
-        let rows = selection.nodes.enumerated().map { index, name in
-            BatchIPQualityNodeItem(nodeName: name, orderIndex: index, status: index == 0
-                ? .completed(report: report, elapsedMs: 123) : .failed(reason: .timeout, elapsedMs: 6000))
+        var progress = BatchIPQualityProgress(selection.nodes.enumerated().map {
+            BatchIPQualityNodeItem(nodeName: $0.element, orderIndex: $0.offset)
+        })
+        model.networkCheckContext = .ipQuality(.group(group.name))
+        for (index, name) in selection.nodes.enumerated() {
+            let outcome: BatchIPQualityOutcome = index == 0 ? .succeeded(report) : .failed(reason: .timeout)
+            progress.complete(name, outcome: outcome, elapsedMs: index == 0 ? 123 : 6000, run: run, in: model)
         }
-        model.ipQualityHistory.save(rows, for: run)
+        model.networkCheckContext = nil
+        let other = try JSONDecoder().decode(ProviderDetail.self, from: Data(#"{"updatedAt":"v2","proxies":[{"name":"Elsewhere"}]}"#.utf8))
+        model.proxyProvidersDetail["Other"] = other
+        #expect(run.isCurrent(in: model))
         for language in AppLanguage.allCases {
             model.uiLanguage = language
             for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
@@ -60,6 +67,252 @@ struct NativePanelVisualTests {
                                 scheme: scheme, path: root.appendingPathComponent("cached-\(language.rawValue)-\(appearance).png"))
             }
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderIPQualityOneClickForVisualReview() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        let directory = root.appendingPathComponent("ip-quality-one-click")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore(detectedBinaryPath: "/fixture/mihomo"))
+        defer { environment.model.cancelPolling(); environment.clean() }
+        try self.populate(environment)
+        let model = environment.model
+        let group = try #require(model.proxyGroups.first { $0.name == "OpenAI" })
+        let nodes = ["Hong Kong 01", "Singapore Premium", "US West 02", "Timeout"]
+        let selection = BatchUnlockCandidateBuilder.candidates(from: nodes, timedOutNodes: [], skipTimedOut: true)
+        let run = BatchIPQualityRun(model: model, source: .group(group.name), selection: selection,
+                                    skipTimedOut: true, includeIPv6: true)
+
+        var report1 = try #require(BatchIPQualityProbe.parseIPPure(Data(
+            #"{"ip":"203.0.113.10","asn":2527,"asOrganization":"Sony Network Communications","countryCode":"JP","fraudScore":9,"isResidential":true,"isBroadcast":false}"#.utf8)))
+        report1 = report1.withDualStack(ipv4: "203.0.113.10", ipv6: "2001:db8:1::10")
+        let report2 = try #require(BatchIPQualityProbe.parseIPQuery(Data(
+            #"{"ip":"198.51.100.20","isp":{"asn":"AS64512","org":"Example Cloud"},"location":{"country_code":"US"},"risk":{"is_datacenter":true,"is_mobile":false,"is_vpn":false,"is_tor":false,"is_proxy":false,"risk_score":55}}"#.utf8),
+            fallbackReason: .blocked))
+        let report3 = try #require(BatchIPQualityProbe.parseIPPure(Data(
+            #"{"ip":"203.0.113.10","asn":2527,"asOrganization":"Example Hosting","countryCode":"JP","fraudScore":82,"isResidential":false,"isBroadcast":false}"#.utf8)))
+
+        let records1 = self.ipQualityVisualRecords(
+            primaryIP: "203.0.113.10",
+            gemini: (.regionSupported("JPN"), .regionSupported("US")),
+            google: .regionSupported("US"),
+            chatGPT: .regionSupported("US"),
+            claude: .regionSupported("US"),
+            claudeObservedIP: "198.51.100.99")
+        let records2 = self.ipQualityVisualRecords(
+            primaryIP: "198.51.100.20",
+            gemini: (.regionRestricted("HKG"), .regionSupported("US")),
+            google: .regionSupported("US"),
+            chatGPT: .regionSupported("US"),
+            claude: .unconfirmed(.challenge))
+        let records3 = self.ipQualityVisualRecords(
+            primaryIP: "203.0.113.10",
+            gemini: (.regionSupported("JPN"), .regionSupported("US")),
+            google: .regionSupported("US"),
+            chatGPT: .unconfirmed(.rateLimited),
+            claude: .regionSupported("US"))
+
+        let inspection1 = NodeDeepInspectionReport(
+            nodeName: "Hong Kong 01",
+            inspectedAt: Date(),
+            primaryIPv4: "203.0.113.10",
+            primaryIPv6: "2001:db8:1::10",
+            alternateEgressIP: nil,
+            providerEvidences: [
+                ProviderEvidenceItem(sourceName: "IPPure", observedIP: "203.0.113.10", countryCode: "JP",
+                    ipType: .residential, scoreText: "9/100", ipOrigin: .native(country: "JP"),
+                    riskFlags: [], riskFlagCoverage: .unchecked, asnNumber: "AS2527", asnOrg: "Sony Network Communications"),
+                ProviderEvidenceItem(sourceName: "IPQuery", observedIP: "203.0.113.10", countryCode: "JP",
+                    ipType: .residential, scoreText: "9/100", ipOrigin: .unknown,
+                    riskFlags: [], riskFlagCoverage: .complete, asnNumber: "AS2527", asnOrg: "Sony Network Communications"),
+                ProviderEvidenceItem(sourceName: "ipwho.is", observedIP: "203.0.113.10", countryCode: "JP",
+                    ipType: .isp, scoreText: nil, ipOrigin: .unknown,
+                    riskFlags: [], riskFlagCoverage: .unchecked, asnNumber: "AS2527", asnOrg: "Sony"),
+            ],
+            hasTypeConflict: false,
+            hasGeoProviderConflict: false,
+            rirBroadcastCountryMismatch: nil,
+            ripestat: RIPEstatOwnershipInfo(ip: "203.0.113.10", announcedPrefix: "203.0.113.0/24",
+                originASNs: ["AS2527"], holder: "Sony Network Communications", rirCountry: "JP", rir: "APNIC"),
+            ptrHostname: "host.example.jp",
+            dualStack: DualStackComparison(ipv4: "203.0.113.10", ipv4Country: "JP", ipv4ASN: "AS2527", ipv4Type: .residential,
+                ipv6: "2001:db8:1::10", ipv6Country: "JP", ipv6ASN: "AS2527", ipv6Type: .residential),
+            stability: ExitStabilityReport(sampledAt: Date(), samples: [
+                .init(sampleIndex: 1, ipv4: "203.0.113.10", ipv6: "2001:db8:1::10", countryCode: "JP", asnNumber: "AS2527"),
+                .init(sampleIndex: 2, ipv4: "203.0.113.10", ipv6: "2001:db8:1::10", countryCode: "JP", asnNumber: "AS2527"),
+                .init(sampleIndex: 3, ipv4: "203.0.113.10", ipv6: "2001:db8:1::10", countryCode: "JP", asnNumber: "AS2527"),
+            ]))
+        let inspection2 = NodeDeepInspectionReport(
+            nodeName: "Singapore Premium",
+            inspectedAt: Date(),
+            primaryIPv4: "198.51.100.20",
+            primaryIPv6: nil,
+            alternateEgressIP: nil,
+            providerEvidences: [
+                ProviderEvidenceItem(sourceName: "IPQuery", observedIP: "198.51.100.20", countryCode: "US",
+                    ipType: .hosting, scoreText: "55/100", ipOrigin: .unknown,
+                    riskFlags: [.datacenter], riskFlagCoverage: .complete, asnNumber: "AS64512", asnOrg: "Example Cloud"),
+                ProviderEvidenceItem(sourceName: "ipwho.is", observedIP: "198.51.100.20", countryCode: "US",
+                    ipType: .residential, scoreText: nil, ipOrigin: .unknown,
+                    riskFlags: [], riskFlagCoverage: .unchecked, asnNumber: "AS64512", asnOrg: "Example Cloud"),
+            ],
+            hasTypeConflict: true,
+            hasGeoProviderConflict: false,
+            rirBroadcastCountryMismatch: nil,
+            ripestat: RIPEstatOwnershipInfo(ip: "198.51.100.20", announcedPrefix: "198.51.100.0/24",
+                originASNs: ["AS64512"], holder: "Example Cloud", rirCountry: "US", rir: "ARIN"),
+            ptrHostname: nil,
+            dualStack: DualStackComparison(ipv4: "198.51.100.20", ipv4Country: "US", ipv4ASN: "AS64512", ipv4Type: .hosting,
+                ipv6: nil, ipv6Country: nil, ipv6ASN: nil, ipv6Type: .unknown),
+            stability: ExitStabilityReport(sampledAt: Date(), samples: [
+                .init(sampleIndex: 1, ipv4: "198.51.100.20", ipv6: nil, countryCode: "US", asnNumber: "AS64512"),
+                .init(sampleIndex: 2, ipv4: "198.51.100.20", ipv6: nil, countryCode: "US", asnNumber: "AS64512"),
+                .init(sampleIndex: 3, ipv4: "198.51.100.20", ipv6: nil, countryCode: "US", asnNumber: "AS64512"),
+            ]))
+
+        let items = [
+            BatchIPQualityNodeItem(nodeName: "Hong Kong 01", orderIndex: 0,
+                                   status: .completed(report: report1, elapsedMs: 860)),
+            BatchIPQualityNodeItem(nodeName: "Singapore Premium", orderIndex: 1,
+                                   status: .completed(report: report2, elapsedMs: 1120)),
+            BatchIPQualityNodeItem(nodeName: "US West 02", orderIndex: 2,
+                                   status: .completed(report: report3, elapsedMs: 1480)),
+            BatchIPQualityNodeItem(nodeName: "Timeout", orderIndex: 3,
+                                   status: .failed(reason: .timeout, elapsedMs: 6000)),
+        ]
+        let targetChecks: [String: [BatchAIUnlockTarget: NodeTargetCheckRecord]] = [
+            "Hong Kong 01": records1,
+            "Singapore Premium": records2,
+            "US West 02": records3,
+        ]
+        let deepInspections: [String: NodeDeepInspectionReport] = [
+            "Hong Kong 01": inspection1,
+            "Singapore Premium": inspection2,
+        ]
+        let aiReport = AIAdvisorReport(
+            summary: "首选香港住宅节点，新加坡节点仅适合 ChatGPT 备用。",
+            dataGapSuggestion: "部分目标站触发人机挑战，建议稍后重试失败项。",
+            recommendedVerifyNodeNames: [],
+            rankings: [
+                AIAdvisorRankingItem(code: "N01", nodeName: "Hong Kong 01", tier: .recommended,
+                    headline: "住宅低风险，四站全部解锁，适合 AI 主力",
+                    highlights: ["IPPure 9/100 住宅 JP", "Gemini / ChatGPT / Claude 全部支持", "原生 IP，延迟 42 ms"],
+                    cautions: ["同出口另有 1 个节点"],
+                    detail: "出口 203.0.113.10 位于日本，风险标记未命中，推荐作为首选。"),
+                AIAdvisorRankingItem(code: "N02", nodeName: "Singapore Premium", tier: .recommended,
+                    headline: "ChatGPT 可用，但 Claude 与 Gemini 受限",
+                    highlights: ["ChatGPT 支持 US"],
+                    cautions: ["Gemini 地区受限", "Claude 人机挑战", "IPQuery 55/100 机房"],
+                    detail: "可作为 ChatGPT 备选，不建议用于 Claude。"),
+                AIAdvisorRankingItem(code: "N03", nodeName: "US West 02", tier: .candidate,
+                    headline: "机房高风控，仅作备选",
+                    highlights: ["Google 未送中"],
+                    cautions: ["风险分 82", "ChatGPT 请求受限"],
+                    detail: "共享出口，延迟较高。"),
+            ],
+            scenario: .aiPrimary,
+            userHint: "",
+            model: "deepseek-chat",
+            providerProtocol: .openAICompatible,
+            createdAt: Date(),
+            requestPayloadJSON: "{\"schema\":\"miholens.ai-node-advisor.v2\"}",
+            isFallback: false,
+            fallbackText: nil,
+            validNodeCount: 3,
+            failedNodeCount: 1,
+            redacted: true,
+            dataFingerprint: "visual-fingerprint",
+            analysisContextFingerprint: AIAdvisorDataFingerprint.contextFingerprint(
+                scenario: .aiPrimary, userHint: "", redacted: true))
+
+        let checkSize = CGSize(width: NetworkCheckSheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight)
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+                let suffix = "\(language.rawValue)-\(appearance).png"
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group(group.name))), model: model,
+                                size: checkSize, scheme: scheme,
+                                path: directory.appendingPathComponent("precheck-\(suffix)"))
+
+                let checkingPreview = BatchIPQualityPreviewState(
+                    source: .group(group.name),
+                    items: [
+                        BatchIPQualityNodeItem(nodeName: "Hong Kong 01", orderIndex: 0,
+                                               status: .completed(report: report1, elapsedMs: 860)),
+                        BatchIPQualityNodeItem(nodeName: "Singapore Premium", orderIndex: 1, status: .checking),
+                        BatchIPQualityNodeItem(nodeName: "US West 02", orderIndex: 2, status: .pending),
+                        BatchIPQualityNodeItem(nodeName: "Timeout", orderIndex: 3, status: .pending),
+                    ],
+                    isMainProbeRunning: true,
+                    isStartingCore: false,
+                    hasRunOnce: true,
+                    batch: nil,
+                    targetChecksByNode: ["Hong Kong 01": records1, "Singapore Premium": [.chatGPT: records2[.chatGPT]!]],
+                    deepInspectionsByNode: ["Hong Kong 01": inspection1],
+                    aiReport: nil,
+                    aiConfigured: true,
+                    selectedDestination: nil,
+                    aiPhase: .idle)
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group(group.name)), preview: checkingPreview),
+                                model: model, size: checkSize, scheme: scheme,
+                                path: directory.appendingPathComponent("checking-\(suffix)"))
+
+                let completedPreview = BatchIPQualityPreviewState(
+                    source: .group(group.name),
+                    items: items,
+                    isMainProbeRunning: false,
+                    isStartingCore: false,
+                    hasRunOnce: true,
+                    batch: run,
+                    targetChecksByNode: targetChecks,
+                    deepInspectionsByNode: deepInspections,
+                    aiReport: aiReport,
+                    aiConfigured: true,
+                    selectedDestination: group.name)
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group(group.name)), preview: completedPreview),
+                                model: model, size: checkSize, scheme: scheme,
+                                path: directory.appendingPathComponent("completed-\(suffix)"))
+
+                var unconfiguredPreview = completedPreview
+                unconfiguredPreview.aiReport = nil
+                unconfiguredPreview.aiConfigured = false
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group(group.name)), preview: unconfiguredPreview),
+                                model: model, size: checkSize, scheme: scheme,
+                                path: directory.appendingPathComponent("unconfigured-\(suffix)"))
+
+                var detailPreview = completedPreview
+                detailPreview.expandedNodeName = "Singapore Premium"
+                try self.render(NetworkCheckSheet(context: .ipQuality(.group(group.name)), preview: detailPreview),
+                                model: model, size: checkSize, scheme: scheme, scrollOffset: 420,
+                                path: directory.appendingPathComponent("detail-\(suffix)"))
+            }
+        }
+    }
+
+    private func ipQualityVisualRecords(
+        primaryIP: String,
+        gemini: (SiteCheckResult, SiteCheckResult?),
+        google: SiteCheckResult,
+        chatGPT: SiteCheckResult,
+        claude: SiteCheckResult,
+        claudeObservedIP: String? = nil) -> [BatchAIUnlockTarget: NodeTargetCheckRecord]
+    {
+        let now = Date()
+        return [
+            .geminiAndGoogle: NodeTargetCheckRecord(
+                target: .geminiAndGoogle, result: gemini.0, googleLocation: gemini.1,
+                observedIP: primaryIP, checkedAt: now, elapsedMs: 420),
+            .googleLocation: NodeTargetCheckRecord(
+                target: .googleLocation, result: google, googleLocation: nil,
+                observedIP: primaryIP, checkedAt: now, elapsedMs: 280),
+            .chatGPT: NodeTargetCheckRecord(
+                target: .chatGPT, result: chatGPT, googleLocation: nil,
+                observedIP: primaryIP, checkedAt: now, elapsedMs: 350),
+            .claude: NodeTargetCheckRecord(
+                target: .claude, result: claude, googleLocation: nil,
+                observedIP: claudeObservedIP ?? primaryIP, checkedAt: now, elapsedMs: 380),
+        ]
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
@@ -415,10 +668,6 @@ struct NativePanelVisualTests {
                                 size: CGSize(width: MenuBarLayoutTokens.Sheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight),
                                 scheme: scheme, path: directory.appendingPathComponent("sheet-group-editor-\(suffix)"))
                 let checkSize = CGSize(width: NetworkCheckSheet.width, height: MenuBarLayoutTokens.Sheet.tallHeight)
-                try self.render(NetworkCheckSheet(context: .current), model: model, size: checkSize,
-                                scheme: scheme, path: directory.appendingPathComponent("sheet-site-checks-\(suffix)"))
-                try self.render(NetworkCheckSheet(context: .batch(.group("OpenAI"))), model: model, size: checkSize,
-                                scheme: scheme, path: directory.appendingPathComponent("sheet-batch-unlock-\(suffix)"))
                 try self.render(NetworkCheckSheet(context: .ipQuality(.group("OpenAI"))), model: model, size: checkSize,
                                 scheme: scheme, path: directory.appendingPathComponent("sheet-batch-ip-quality-\(suffix)"))
                 for operation in [ProxyProviderEditorContext.Operation.add, .edit, .enable, .disable, .delete] {

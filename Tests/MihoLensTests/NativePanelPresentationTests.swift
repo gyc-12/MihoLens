@@ -183,7 +183,7 @@ struct NativePanelPresentationTests {
                 if key != "app.badge" { references[key] = file.lastPathComponent } // SF Symbol
             }
         }
-        #expect(references["ui.batch_unlock.status.pending"] != nil)
+        #expect(references["ui.ip_quality.title"] != nil)
         for language in AppLanguage.allCases {
             let url = root.appendingPathComponent("Resources/Localization/\(language.rawValue).lproj/Localizable.strings")
             let data = try Data(contentsOf: url)

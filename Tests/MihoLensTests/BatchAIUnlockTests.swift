@@ -91,7 +91,7 @@ struct BatchAIUnlockTests {
             url: URL(string: "https://www.youtube.com/premium")!,
             status: 200,
             contentType: "text/html; charset=utf-8",
-            html: #"<html><body><a href="https://www.google.cn/">CN</a></body></html>"#)
+            html: #"<html><head><link rel="canonical" href="https://www.google.cn/"></head></html>"#)
         #expect(GoogleLocationEvaluation(page: cnByGoogleCNLink).regionResult == .regionRestricted("CN"))
 
         let cnByGL = GeminiPage(
@@ -391,7 +391,7 @@ struct BatchAIUnlockTests {
                 url: URL(string: target)!,
                 status: 200,
                 contentType: "text/html; charset=utf-8",
-                html: #"<html><body>redirect to www.google.cn</body></html>"#)
+                html: #"<html><script>window.location.href="https://www.google.cn/"</script></html>"#)
         }
         #expect(googleCNResult == .regionRestricted("CN"))
 
@@ -422,42 +422,14 @@ struct BatchAIUnlockTests {
         #expect(claudeResult == .regionRestricted("HK"))
     }
 
-    @Test func networkCheckSessionKeepsTabsAndProtectsRunningBatch() {
-        var session = NetworkCheckSession(context: .current)
-        #expect(session.tab == .current)
-        #expect(session.initialSource == nil)
-        #expect(session.openedTabs == [.current])
-
-        session.findNodes(for: .chatGPT)
-        #expect(session.tab == .batch)
-        #expect(session.target == .chatGPT)
-        #expect(!session.isBatchRunning)
-        session.isBatchRunning = true
-        session.tab = .current
-        #expect(session.openedTabs == [.current, .batch])
-        #expect(!session.canSelect(.claude))
-        session.findNodes(for: .claude)
-        #expect(session.tab == .current)
-        #expect(session.target == .chatGPT)
-        session.findNodes(for: .chatGPT)
-        #expect(session.tab == .batch)
-        #expect(session.isBatchRunning)
-        session.isBatchRunning = false
-        session.findNodes(for: .claude)
-        #expect(session.target == .claude)
-    }
-
-    @Test func restrictedAndUnconfirmedRegionChecksOfferBatchUnlock() {
-        #expect(ReachabilitySite.gemini.batchTarget(for: .unconfirmed(.missingRegion)) == .geminiAndGoogle)
-        #expect(ReachabilitySite.gemini.batchTarget(for: .regionRestricted(nil)) == .geminiAndGoogle)
-        #expect(ReachabilitySite.chatGPTRegion.batchTarget(for: .regionRestricted("HK")) == .chatGPT)
-        #expect(ReachabilitySite.claudeRegion.batchTarget(for: .regionRestricted("HK")) == .claude)
-        #expect(ReachabilitySite.chatGPT.batchTarget(for: .regionRestricted(nil)) == nil)
-        for site in ReachabilitySite.allCases {
-            #expect(site.batchTarget(for: .regionSupported("JP")) == nil)
-            #expect(site.batchTarget(for: .indeterminate) == nil)
-            #expect(site.batchTarget(for: .timeout) == nil)
-        }
+    @Test func networkCheckSessionKeepsSourceAndRunningFlag() {
+        var session = NetworkCheckSession(context: .ipQuality(.group("jp-manual")))
+        #expect(session.initialSource == .group("jp-manual"))
+        #expect(!session.isIPQualityRunning)
+        session.isIPQualityRunning = true
+        #expect(session.isAnyBatchRunning)
+        let providerSession = NetworkCheckSession(context: .ipQuality(.provider("cx")))
+        #expect(providerSession.initialSource == .provider("cx"))
     }
 
     @MainActor
@@ -467,19 +439,17 @@ struct BatchAIUnlockTests {
         let model = env.model
         #expect(!model.hasPresentedSheetContext)
 
-        model.networkCheckContext = .current
+        model.networkCheckContext = .ipQuality(nil)
         #expect(model.hasPresentedSheetContext)
         model.clearProxyPresentation()
         #expect(model.networkCheckContext == nil)
         #expect(!model.hasPresentedSheetContext)
 
         for source in [BatchUnlockSource.group("jp-manual"), .provider("cx")] {
-            model.networkCheckContext = .batch(source)
+            model.networkCheckContext = .ipQuality(source)
             #expect(model.hasPresentedSheetContext)
             let session = NetworkCheckSession(context: try #require(model.networkCheckContext))
-            #expect(session.tab == .batch)
             #expect(session.initialSource == source)
-            #expect(session.target == .geminiAndGoogle)
             model.clearProxyPresentation()
             #expect(model.networkCheckContext == nil)
             #expect(!model.hasPresentedSheetContext)

@@ -516,6 +516,36 @@ extension AppViewModel {
 }
 
 extension AppViewModel {
+    /// Resolves the active local mihomo proxy port for AI advisor requests without mutating runtime selection.
+    /// Remote controllers are not supported because runtime `/configs` does not expose plaintext proxy passwords.
+    func resolveAIAdvisorProxyEndpoint() async -> AIAdvisorProxyEndpoint? {
+        guard !self.isRemoteTarget else { return nil }
+        guard let client = try? self.clientOrThrow(),
+              let config: ConfigSnapshot = try? await client.request(.getConfigs)
+        else { return nil }
+        return Self.aiAdvisorProxyEndpoint(from: config, host: "127.0.0.1", isRemote: false)
+    }
+
+    nonisolated static func aiAdvisorProxyEndpoint(
+        from config: ConfigSnapshot,
+        host: String = "127.0.0.1",
+        isRemote: Bool = false) -> AIAdvisorProxyEndpoint?
+    {
+        guard !isRemote else { return nil }
+        if let mixed = config.mixedPort, (1...65535).contains(mixed) {
+            return AIAdvisorProxyEndpoint(scheme: .http, host: host, port: mixed)
+        }
+        if let port = config.port, (1...65535).contains(port) {
+            return AIAdvisorProxyEndpoint(scheme: .http, host: host, port: port)
+        }
+        if let socks = config.socksPort, (1...65535).contains(socks) {
+            return AIAdvisorProxyEndpoint(scheme: .socks5, host: host, port: socks)
+        }
+        return nil
+    }
+}
+
+extension AppViewModel {
     func resolvedConnectionHost(for connection: ConnectionSummary) -> String? {
         let host = connection.metadata?.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !host.isEmpty {
@@ -550,23 +580,40 @@ extension AppViewModel {
         self.presentCopiedBanner(tr("ui.banner.copied.subscription_url"))
     }
 
-    func copyUnlockedNodes(_ nodes: [String], target: BatchAIUnlockTarget) {
+    func copyRecommendedIPQualityNodes(_ nodes: [String]) {
         guard !nodes.isEmpty else { return }
         let payload = nodes.joined(separator: "\n")
-        let label = self.tr(target.titleKey)
         self.copyAndLog(
             payload,
-            message: tr("ui.batch_unlock.copied_log", label, nodes.count),
-            bannerDetail: tr("ui.batch_unlock.copied_banner", label, nodes.count))
+            message: tr("ui.ip_quality.copied_recommended_log", nodes.count),
+            bannerDetail: tr("ui.ip_quality.copied_recommended_banner", nodes.count))
     }
 
-    func copyIPQualityNodes(_ nodes: [String]) {
-        guard !nodes.isEmpty else { return }
-        let payload = nodes.joined(separator: "\n")
+    func copyDiagnosticSummary(_ summary: String) {
+        guard !summary.trimmed.isEmpty else { return }
         self.copyAndLog(
-            payload,
-            message: tr("ui.batch_ip_quality.copied_log", nodes.count),
-            bannerDetail: tr("ui.batch_ip_quality.copied_banner", nodes.count))
+            summary,
+            message: tr("ui.batch_ip_quality.copied_summary_log"),
+            bannerDetail: tr("ui.batch_ip_quality.copied_summary_banner"))
+    }
+
+    func latestNodeLatencyMap(for nodes: [String]) -> [String: Int] {
+        var map: [String: Int] = [:]
+        for node in nodes {
+            if let delay = self.delayValue(group: "", node: node, fallbackToGroupHistory: false), delay > 0 {
+                map[node] = delay
+            } else {
+                for detail in self.proxyProvidersDetail.values {
+                    if let match = detail.proxies?.first(where: { $0.name == node }),
+                       let delay = match.delayHistory.last, delay > 0
+                    {
+                        map[node] = delay
+                        break
+                    }
+                }
+            }
+        }
+        return map
     }
 
     var batchAIUnlockUnavailableReasonKey: String? {
@@ -606,6 +653,11 @@ extension AppViewModel {
     func makeBatchIPQualityContext() throws -> (probe: BatchIPQualityProbe, configData: Data, selectedNodes: [String: String]) {
         let base = try self.makeBatchAIUnlockContext()
         return (BatchIPQualityProbe(binary: base.probe.binary, home: base.probe.home), base.configData, base.selectedNodes)
+    }
+
+    func makeNodeDeepInspectionContext() throws -> (probe: NodeDeepInspectionProbe, configData: Data, selectedNodes: [String: String]) {
+        let base = try self.makeBatchAIUnlockContext()
+        return (NodeDeepInspectionProbe(binary: base.probe.binary, home: base.probe.home), base.configData, base.selectedNodes)
     }
 
     func copyTextToPasteboard(_ text: String) {

@@ -154,25 +154,4 @@ struct ProxyPanelToolsTests {
         #expect(model.foldedNodes(in: parent).isEmpty)
         #expect(!ProxyLatencySample.hasConsecutiveTimeouts(Array(repeating: samples[0], count: 3)))
     }
-
-    @Test func checksOnlySelectedRouteAndDistinguishesFailures() async {
-        struct Transport: MihomoAPITransporting {
-            var status: Int
-            let site: ReachabilitySite
-            func request<Value: Decodable>(_ endpoint: Endpoint) async throws -> Value {
-                guard case let .proxyDelay(name, url, timeout, expected) = endpoint,
-                      name == "指定组", url == site.url, timeout > 0, expected == "200-399" else {
-                    Issue.record("Unexpected endpoint"); throw APIError.invalidURL
-                }
-                guard status == 200 else { throw APIError.statusCode(status, "") }
-                return try JSONDecoder().decode(Value.self, from: Data(#"{"delay":42}"#.utf8))
-            }
-            func requestNoResponse(_ endpoint: Endpoint) async throws { Issue.record("Unexpected mutation") }
-        }
-        for site in [ReachabilitySite.chatGPT, .youtube] {
-            for (status, result) in [(200, SiteCheckResult.reachable(42)), (504, .timeout), (503, .unreachable), (401, .controllerError)] {
-                #expect(await site.check(group: "指定组", client: Transport(status: status, site: site), proxyHost: nil) == result)
-            }
-        }
-    }
 }

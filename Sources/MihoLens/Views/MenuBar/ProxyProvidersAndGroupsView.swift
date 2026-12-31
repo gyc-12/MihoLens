@@ -234,9 +234,6 @@ extension ProxyTabView {
         var items: [CompactMenuItem] = []
 
         if hasNodes {
-            items.append(.action(tr("ui.batch_unlock.menu_action"), symbol: "sparkles") {
-                model.networkCheckContext = .batch(.provider(name))
-            })
             items.append(.action(tr("ui.batch_ip_quality.menu_action"), symbol: "checkmark.shield") {
                 model.networkCheckContext = .ipQuality(.provider(name))
             })
@@ -393,10 +390,10 @@ extension ProxyTabView {
 
                     self.compactTopIcon(
                         "stethoscope",
-                        label: tr("ui.network_checks.title"),
+                        label: tr("ui.ip_quality.title"),
                         toneOverride: nativeInfo)
                     {
-                        appViewModel.networkCheckContext = .current
+                        appViewModel.networkCheckContext = .ipQuality(nil)
                     }
 
                     self.compactTopIcon(
@@ -534,9 +531,6 @@ extension ProxyTabView {
         var items: [CompactMenuItem] = [
             .action(tr("ui.action.test_latency"), symbol: "gauge") {
                 Task { await model.refreshGroupLatency(group) }
-            },
-            .action(tr("ui.batch_unlock.menu_action"), symbol: "sparkles") {
-                model.networkCheckContext = .batch(.group(group.name))
             },
             .action(tr("ui.batch_ip_quality.menu_action"), symbol: "checkmark.shield") {
                 model.networkCheckContext = .ipQuality(.group(group.name))

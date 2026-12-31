@@ -74,7 +74,7 @@ struct BatchIPQualityTests {
     @Test func IPQueryNonDatacenterDoesNotInventResidentialEvidence() throws {
         let mobile = try #require(BatchIPQualityProbe.parseIPQuery(Data(
             #"{"ip":"192.0.2.70","risk":{"is_mobile":true,"is_datacenter":false,"risk_score":4}}"#.utf8)))
-        #expect(mobile.ipType == .unknown)
+        #expect(mobile.ipType == .mobile)
         #expect(!BatchIPQualityFilter.residential.matches(.completed(report: mobile, elapsedMs: 1)))
         let missing = try #require(BatchIPQualityProbe.parseIPQuery(Data(
             #"{"ip":"192.0.2.70","isp":{"org":"Example enterprise"},"risk":{"risk_score":4}}"#.utf8)))
@@ -251,24 +251,32 @@ struct BatchIPQualityTests {
         }
         let accepted = Recorder()
         try await probe.run(configData: fixture, nodes: ["Outer"], selectedNodes: ["Outer": "Nested", "Nested": "B"],
-            includeIPv6: false, fetch: { _, target, _ in
-                await accepted.called()
+            includeIPv6: false, stabilityIntervalMilliseconds: 0, fetch: { _, target, _ in
+                if target == BatchIPQualityProbe.ipv4EchoURL || target == BatchIPQualityProbe.ipPureURL {
+                    await accepted.called()
+                }
                 if target == BatchIPQualityProbe.ipv4EchoURL {
                     return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
                         html: #"{"ip":"192.0.2.80"}"#)
                 }
                 return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
                     html: #"{"ip":"192.0.2.80","isResidential":true,"fraudScore":5}"#)
+            }, pageFetch: { _, _ in
+                throw URLError(.cannotConnectToHost)
             }, onEvent: { await accepted.event($0) })
-        #expect(await accepted.calls == 2)
+        // 1 ipify + 1 IPPure + 3 stability ipv4 echo samples.
+        #expect(await accepted.calls == 5)
         #expect(await accepted.success == 1)
 
         let rejected = Recorder()
         await #expect(throws: BatchAIUnlockError.routeSelectionMismatch) {
             try await probe.run(configData: fixture, nodes: ["Outer"],
                 selectedNodes: ["Outer": "Nested", "Nested": "Missing"], includeIPv6: false,
+                stabilityIntervalMilliseconds: 0,
                 fetch: { _, _, _ in
                     await rejected.called()
+                    throw URLError(.badURL)
+                }, pageFetch: { _, _ in
                     throw URLError(.badURL)
                 }, onEvent: { await rejected.event($0) })
         }
@@ -394,8 +402,8 @@ struct BatchIPQualityTests {
         #expect(splitReport.alternateEgressIP == "104.28.192.153")
         #expect(splitReport.asnNumber == "AS12271" && splitReport.asnOrg == "Charter Communications Inc")
         #expect(splitReport.fraudScore == 0 && splitReport.purityTier == .veryClean)
-        #expect(splitReport.ipType == .residential)
-        #expect(BatchIPQualityFilter.residential.matches(.completed(report: splitReport, elapsedMs: 100)))
+        #expect(splitReport.ipType == .isp)
+        #expect(!BatchIPQualityFilter.residential.matches(.completed(report: splitReport, elapsedMs: 100)))
         #expect(splitReport.source == .ipQuery && splitReport.fallbackReason == nil)
         #expect(await recorder.urls.contains(BatchIPQualityProbe.ipQueryURL(for: "72.226.98.90")))
         #expect(await recorder.urls.contains(BatchIPQualityProbe.ipWhoIsURL(for: "72.226.98.90")))
@@ -420,7 +428,7 @@ struct BatchIPQualityTests {
             return
         }
         #expect(siblingReport.primaryIP == "72.226.98.90" && siblingReport.asnNumber == "AS12271")
-        #expect(siblingReport.ipType == .residential)
+        #expect(siblingReport.ipType == .isp)
         #expect(siblingReport.alternateEgressIP == nil)
         #expect(siblingReport.cacheLookup == .ipv4Echo && siblingReport.fallbackReason == .timeout)
 
@@ -458,6 +466,9 @@ struct BatchIPQualityTests {
     @Test func parseIPWhoIsTypeAndEnrichmentHandleTypesAndFallback() async throws {
         #expect(BatchIPQualityProbe.parseIPWhoIsType(
             Data(#"{"ip":"172.248.44.135","success":true,"connection":{"type":"isp"}}"#.utf8),
+            expectedIP: "172.248.44.135") == .isp)
+        #expect(BatchIPQualityProbe.parseIPWhoIsType(
+            Data(#"{"ip":"172.248.44.135","success":true,"connection":{"type":"residential"}}"#.utf8),
             expectedIP: "172.248.44.135") == .residential)
         #expect(BatchIPQualityProbe.parseIPWhoIsType(
             Data(#"{"ip":"34.94.145.30","success":true,"connection":{"type":"hosting"}}"#.utf8),
@@ -470,7 +481,7 @@ struct BatchIPQualityTests {
             expectedIP: "18.9.22.69") == .education)
         #expect(BatchIPQualityProbe.parseIPWhoIsType(
             Data(#"{"ip":"2001:0DB8::1","success":true,"connection":{"type":"isp"}}"#.utf8),
-            expectedIP: "2001:db8::1") == .residential)
+            expectedIP: "2001:db8::1") == .isp)
         #expect(BatchIPQualityProbe.parseIPWhoIsType(
             Data(#"{"ip":"172.248.44.135","success":true,"connection":{"type":"government"}}"#.utf8),
             expectedIP: "172.248.44.135") == nil)
@@ -671,7 +682,8 @@ struct BatchIPQualityTests {
             Issue.record("Node 4 should fall back to IPQuery")
             return
         }
-        #expect(report4.source == .ipQuery && report4.fallbackReason == .blocked)
+        #expect(report4.source == .ipQuery && report4.fallbackReason == .challenge)
+        #expect(report4.primaryHTTPStatus == 403 && report4.primaryRequestAttempted)
         #expect(report4.fraudScore == 52 && report4.purityTier == .moderate && report4.ipOrigin == .unknown)
 
         // Node 5 fails on both IPPure (429) and IPQuery by-IP (429) with an unseen IP -> reports rateLimited and keeps both landing IP and IPv6.
@@ -868,10 +880,10 @@ struct BatchIPQualityTests {
         partial[1].status = .checking
         model.ipQualityHistory.save(partial, for: run)
         model.ipQualityHistory.save([rows[0]], for: run)
-        model.networkCheckContext = .current
+        model.networkCheckContext = .ipQuality(nil)
         #expect(model.ipQualityHistory.lastSource == source)
-        #expect(model.ipQualityHistory.result(for: .provider("Home"), in: model) == nil)
-        let restored = try #require(model.ipQualityHistory.result(for: source, in: model))
+        #expect(model.ipQualityHistory.lastCompleted(for: .provider("Home"), in: model) == nil)
+        let restored = try #require(model.ipQualityHistory.lastCompleted(for: source, in: model))
         #expect(restored.run == run)
         #expect(restored.run.skippedCount == 1 && !restored.run.scope.includeIPv6)
         #expect(restored.items == rows)
@@ -883,9 +895,98 @@ struct BatchIPQualityTests {
         model.proxyGroups = [ProxyGroup(name: "Home", type: "Selector", now: "A", all: nodes)]
         #expect(run.isCurrent(in: model))
         model.proxyGroups = [ProxyGroup(name: "Home", type: "Selector", now: "A", all: ["A"])]
-        #expect(model.ipQualityHistory.result(for: source, in: model) == nil)
+        #expect(model.ipQualityHistory.lastCompleted(for: source, in: model)?.run.isCurrent(in: model) == false)
         model.clearProxyPresentation()
         #expect(model.ipQualityHistory.lastSource == nil)
+    }
+
+    @MainActor
+    @Test func reopenGroupAfterUnrelatedProviderRefresh() throws {
+        let env = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { env.clean() }
+        let model = env.model
+        let source = BatchUnlockSource.group("AI-799-US")
+        let members = ["A", "B", "Timeout"]
+        model.proxyGroups = [ProxyGroup(name: source.name, type: "Selector", now: "A", all: members)]
+        func provider(_ node: String, version: String) -> ProviderDetail {
+            ProviderDetail(name: node, vehicleType: "HTTP", testUrl: nil, timeout: nil, updatedAt: version,
+                           ruleCount: nil, subscriptionInfo: nil, proxies: [ProviderProxyNode(name: node)])
+        }
+        model.proxyProvidersDetail = ["US": provider("A", version: "1"), "Other": provider("C", version: "1")]
+        let selection = BatchUnlockCandidateBuilder.candidates(from: members, timedOutNodes: ["Timeout"], skipTimedOut: true)
+        let batch = BatchIPQualityRun(model: model, source: source, selection: selection, skipTimedOut: true, includeIPv6: true)
+        let report = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.5","fraudScore":9}"#.utf8)))
+        let rows = [
+            BatchIPQualityNodeItem(nodeName: "A", orderIndex: 0, status: .completed(report: report, elapsedMs: 123)),
+            BatchIPQualityNodeItem(nodeName: "B", orderIndex: 1, status: .failed(reason: .timeout, elapsedMs: 6000)),
+        ]
+        model.networkCheckContext = .ipQuality(source)
+        model.ipQualityHistory.save(rows, for: batch)
+        model.networkCheckContext = nil
+        model.proxyProvidersDetail["Other"] = provider("C", version: "2")
+        model.proxyStore.timedOutNodes = ["B"]
+        model.networkCheckContext = .ipQuality(nil)
+        let history = model.ipQualityHistory
+        #expect(history.lastCompleted(for: .group("Other"), in: model) == nil)
+        let restored = try #require(history.lastCompleted(for: source, in: model))
+        #expect(restored.items == rows)
+        #expect(restored.run.startedAt == batch.startedAt)
+        #expect(restored.run.skippedCount == 1)
+        #expect(restored.run.isCurrent(in: model))
+        model.proxyProvidersDetail["US"] = provider("A", version: "2")
+        #expect(!restored.run.isCurrent(in: model))
+        #expect(history.lastCompleted(for: source, in: model)?.items == rows)
+    }
+
+    @MainActor
+    @Test func lastRowSavesBeforeDismissalAndOnlyFinishedRetestsReplaceHistory() throws {
+        let env = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { env.clean() }
+        let model = env.model
+        let source = BatchUnlockSource.group("Test")
+        let nodes = ["A", "B"]
+        model.proxyGroups = [ProxyGroup(name: source.name, type: "Selector", now: "A", all: nodes)]
+        let selection = BatchUnlockCandidateBuilder.candidates(from: nodes, timedOutNodes: [], skipTimedOut: true)
+        let original = BatchIPQualityRun(model: model, source: source, selection: selection, skipTimedOut: true, includeIPv6: false)
+        let report = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.5","fraudScore":9}"#.utf8)))
+        let pending = nodes.enumerated().map { BatchIPQualityNodeItem(nodeName: $0.element, orderIndex: $0.offset) }
+        var progress = BatchIPQualityProgress(pending)
+        model.networkCheckContext = .ipQuality(source)
+        progress.checking("A")
+        progress.complete("B", outcome: .failed(reason: .timeout), elapsedMs: 5000, run: original, in: model)
+        #expect(model.ipQualityHistory.lastSource == nil)
+        progress.complete("A", outcome: .succeeded(report), elapsedMs: 30, run: original, in: model)
+        model.networkCheckContext = nil
+        progress.cancel()
+        model.networkCheckContext = .ipQuality(source)
+        func saved() -> BatchIPQualityHistory.Result? { model.ipQualityHistory.lastCompleted(for: source, in: model) }
+        let first = try #require(saved())
+        #expect(first.run == original)
+        #expect(first.items.map(\.nodeName) == nodes)
+        #expect(first.items.map(\.status.elapsedMs) == [30, 5000])
+
+        var retryRows = first.items
+        retryRows[1].status = .pending
+        var retry = BatchIPQualityProgress(retryRows)
+        retry.complete("B", outcome: .succeeded(report), elapsedMs: 20, run: first.run, in: model)
+        #expect(saved()?.run.startedAt == original.startedAt)
+        #expect(saved()?.items.map(\.status.elapsedMs) == [30, 20])
+
+        let next = BatchIPQualityRun(model: model, source: source, selection: selection, skipTimedOut: true, includeIPv6: true)
+        var interrupted = BatchIPQualityProgress(pending)
+        interrupted.complete("A", outcome: .succeeded(report), elapsedMs: 1, run: next, in: model)
+        interrupted.cancel()
+        interrupted.complete("B", outcome: .succeeded(report), elapsedMs: 2, run: next, in: model)
+        #expect(saved()?.run == original)
+        #expect(saved()?.items.map(\.status.elapsedMs) == [30, 20])
+
+        var retest = BatchIPQualityProgress(pending)
+        retest.complete("A", outcome: .succeeded(report), elapsedMs: 11, run: next, in: model)
+        retest.complete("B", outcome: .succeeded(report), elapsedMs: 22, run: next, in: model)
+        #expect(saved()?.run == next)
+        #expect(saved()?.items.map(\.status.elapsedMs) == [11, 22])
+        model.invalidateControllerSession()
+        #expect(saved() == nil)
     }
 
     @MainActor
@@ -907,31 +1008,28 @@ struct BatchIPQualityTests {
         model.ipQualityHistory.save(rows, for: group)
         model.ipQualityHistory.save(rows, for: feed)
         #expect(model.ipQualityHistory.lastSource == .provider("US"))
-        #expect(model.ipQualityHistory.result(for: .group("US"), in: model)?.run == group)
-        #expect(model.ipQualityHistory.result(for: .provider("US"), in: model)?.run == feed)
+        #expect(model.ipQualityHistory.lastCompleted(for: .group("US"), in: model)?.run == group)
+        #expect(model.ipQualityHistory.lastCompleted(for: .provider("US"), in: model)?.run == feed)
         model.proxyGroups[1] = ProxyGroup(name: "Via", now: "B", all: ["A", "B"])
-        #expect(model.ipQualityHistory.result(for: .group("US"), in: model) == nil)
+        #expect(model.ipQualityHistory.lastCompleted(for: .group("US"), in: model)?.run.isCurrent(in: model) == false)
         model.proxyGroups[1] = ProxyGroup(name: "Via", now: "A", all: ["A", "B"])
         model.proxyProvidersDetail = ["US": provider("v2")]
-        #expect(model.ipQualityHistory.result(for: .provider("US"), in: model) == nil)
+        #expect(model.ipQualityHistory.lastCompleted(for: .provider("US"), in: model)?.run.isCurrent(in: model) == false)
         model.proxyProviderPresentationGeneration &+= 1
         #expect(model.ipQualityHistory.lastSource == nil)
         #expect(!feed.isCurrent(in: model))
     }
 
     @MainActor
-    @Test func networkCheckSessionAndSheetGuardSupportIPQualityTab() throws {
+    @Test func networkCheckSessionAndSheetGuardSupportIPQualityPage() throws {
         var session = NetworkCheckSession(context: .ipQuality(.group("US-Group")))
-        #expect(session.tab == .ipQuality)
         #expect(session.initialSource == .group("US-Group"))
-        #expect(session.openedTabs == [.ipQuality])
         #expect(!session.isAnyBatchRunning)
 
         session.isIPQualityRunning = true
         #expect(session.isAnyBatchRunning)
-        session.tab = .current
-        #expect(session.openedTabs == [.ipQuality, .current])
-        #expect(session.isAnyBatchRunning)
+        let lastSourceSession = NetworkCheckSession(context: .ipQuality(nil))
+        #expect(lastSourceSession.initialSource == nil)
 
         let env = try NativeRuleTestEnvironment()
         defer { env.clean() }
@@ -981,6 +1079,7 @@ struct BatchIPQualityTests {
             selectedNodes: ["manual-us": nodes[0]],
             includeIPv6: true,
             concurrency: concurrency,
+            stabilityIntervalMilliseconds: 0,
             fetch: { proxy, target, _ in
                 if let port = proxy.port {
                     await collector.recordPort(port)
@@ -1005,6 +1104,9 @@ struct BatchIPQualityTests {
                     contentType: "application/json",
                     html: #"{"ip":"2001:db8::77"}"#)
             },
+            pageFetch: { _, target in
+                GeminiPage(url: URL(string: target)!, status: 503, contentType: "text/html", html: "")
+            },
             onEvent: { event in
                 await collector.append(event)
             })
@@ -1022,5 +1124,523 @@ struct BatchIPQualityTests {
         #expect(Set(completed.map(\.0)) == Set(nodes))
         #expect(completed.allSatisfy { $0.1.fraudScore == 9 && $0.1.ipv6 == "2001:db8::77" && $0.1.source == .ipPure })
         #expect(!ports.isEmpty && !ports.contains(7890))
+    }
+
+    @Test func mergedWorkerRecordsOneTargetTimeoutAndStillCompletesNode() async throws {
+        let proxyTimeout = try #require(URL(string: "http://127.0.0.1:59201"))
+        let proxyHealthy = try #require(URL(string: "http://127.0.0.1:59202"))
+        let cache = BatchIPQualityCache()
+        let coordinator = BatchIPQualityFetchCoordinator()
+
+        let profileFetch: @Sendable (URL, String, Int) async throws -> GeminiPage = { _, target, _ in
+            let url = URL(string: target)!
+            if target == BatchIPQualityProbe.ipv4EchoURL {
+                return GeminiPage(url: url, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.70"}"#)
+            }
+            if target == BatchIPQualityProbe.ipPureURL {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"ip":"192.0.2.70","asn":2527,"asOrganization":"Sony","countryCode":"JP","fraudScore":9,"isResidential":true,"isBroadcast":false}"#)
+            }
+            return GeminiPage(url: url, status: 503, contentType: "application/json", html: "{}")
+        }
+        let pageFetch: @Sendable (URL, String) async throws -> GeminiPage = { proxy, target in
+            let url = URL(string: target)!
+            if proxy.port == 59201, target == GeminiRegionProbe.chatGPTTraceURL || target == GeminiRegionProbe.chatGPTURL {
+                throw URLError(.timedOut)
+            }
+            switch target {
+            case GeminiRegionProbe.url:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8",
+                    html: #"<script>window.WIZ_global_data={"45631641":true,"x":[4,2,1,200,"USA"]};</script>"#)
+            case GeminiRegionProbe.googleLocationURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8",
+                    html: #"<html>{"INNERTUBE_CONTEXT_GL":"US"}</html>"#)
+            case GeminiRegionProbe.chatGPTTraceURL, NetworkDiagnosticsProbe.claudeTraceURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/plain", html: "fl=1\nloc=US\nip=192.0.2.70\n")
+            case GeminiRegionProbe.chatGPTURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8",
+                    html: #"<html class="chatgpt-theme"><title>ChatGPT</title></html>"#)
+            case NetworkDiagnosticsProbe.claudeURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8", html: "<html>Claude</html>")
+            default:
+                Issue.record("Unexpected HTML channel URL: \(target)")
+                return GeminiPage(url: url, status: 500, contentType: "text/html", html: "")
+            }
+        }
+
+        actor Collector {
+            var events: [BatchIPQualityEvent] = []
+            func append(_ event: BatchIPQualityEvent) { self.events.append(event) }
+            func snapshot() -> [BatchIPQualityEvent] { self.events }
+        }
+        let eventsA = Collector()
+        let eventsB = Collector()
+        async let outcomeA: BatchIPQualityOutcome = BatchIPQualityProbe.checkNodeMerged(
+            nodeName: "NodeA", proxy: proxyTimeout, includeIPv6: false, cache: cache, coordinator: coordinator,
+            stabilityIntervalMilliseconds: 0, profileFetch: profileFetch, pageFetch: pageFetch,
+            onEvent: { await eventsA.append($0) })
+        async let outcomeB: BatchIPQualityOutcome = BatchIPQualityProbe.checkNodeMerged(
+            nodeName: "NodeB", proxy: proxyHealthy, includeIPv6: false, cache: cache, coordinator: coordinator,
+            stabilityIntervalMilliseconds: 0, profileFetch: profileFetch, pageFetch: pageFetch,
+            onEvent: { await eventsB.append($0) })
+
+        let valueA = try await outcomeA
+        let valueB = try await outcomeB
+        guard case .succeeded = valueA, case .succeeded = valueB else {
+            Issue.record("A timed-out target must not fail the node or block the other node")
+            return
+        }
+
+        func chatGPTRecord(in events: [BatchIPQualityEvent]) -> NodeTargetCheckRecord? {
+            events.compactMap { event -> (BatchAIUnlockTarget, NodeTargetCheckRecord)? in
+                if case let .nodeTargetCompleted(_, target, record) = event { return (target, record) }
+                return nil
+            }.first { $0.0 == .chatGPT }?.1
+        }
+        let recordsA = await eventsA.snapshot()
+        let recordsB = await eventsB.snapshot()
+        #expect(chatGPTRecord(in: recordsA)?.result == .timeout)
+        #expect(chatGPTRecord(in: recordsB)?.result == .regionSupported("US"))
+        #expect(recordsA.compactMap { event -> NodeDeepInspectionReport? in
+            if case let .nodeInspectionCompleted(_, report) = event { return report }
+            return nil
+        }.count == 1)
+        #expect(recordsB.compactMap { event -> NodeDeepInspectionReport? in
+            if case let .nodeInspectionCompleted(_, report) = event { return report }
+            return nil
+        }.count == 1)
+        #expect(BatchIPQualityAIAutoTrigger.shouldAutoGenerate(
+            aiConfigured: true,
+            isCancelled: false,
+            validNodeCount: 2,
+            environmentValid: true))
+    }
+
+    @Test func mergedWorkerEmitsSubResultsAndCoalescesOwnershipQueries() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:59200"))
+        let cache = BatchIPQualityCache()
+        let coordinator = BatchIPQualityFetchCoordinator()
+        actor Counter {
+            var counts: [String: Int] = [:]
+            func hit(_ url: String) { self.counts[url, default: 0] += 1 }
+            func count(_ url: String) -> Int { self.counts[url] ?? 0 }
+            func snapshot() -> [String: Int] { self.counts }
+        }
+        let profileCounter = Counter()
+        let pageCounter = Counter()
+
+        // Exit profile and ownership queries use the JSON channel (256 KiB limit).
+        let profileFetch: @Sendable (URL, String, Int) async throws -> GeminiPage = { _, target, _ in
+            await profileCounter.hit(target)
+            let url = URL(string: target)!
+            if target == BatchIPQualityProbe.ipv4EchoURL {
+                return GeminiPage(url: url, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.50"}"#)
+            }
+            if target == BatchIPQualityProbe.ipPureURL {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"ip":"192.0.2.50","asn":2527,"asOrganization":"Sony","countryCode":"JP","fraudScore":12,"isResidential":true,"isBroadcast":false}"#)
+            }
+            if target == BatchIPQualityProbe.ipQueryURL(for: "192.0.2.50") {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"ip":"192.0.2.50","isp":{"asn":"AS2527","org":"Sony"},"location":{"country_code":"JP"},"risk":{"is_datacenter":false,"is_mobile":false,"is_vpn":false,"is_tor":false,"is_proxy":false,"risk_score":12}}"#)
+            }
+            if target == BatchIPQualityProbe.ipWhoIsURL(for: "192.0.2.50") {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"ip":"192.0.2.50","success":true,"country_code":"JP","connection":{"type":"isp","asn":2527,"org":"Sony"}}"#)
+            }
+            if target == NodeDeepInspectionProbe.ripeNetworkInfoURL(for: "192.0.2.50") {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"data":{"prefix":"192.0.2.0/24","asns":[2527]}}"#)
+            }
+            if target == NodeDeepInspectionProbe.ripeRIRCountryURL(for: "192.0.2.50") {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"data":{"rir":"APNIC","located_resources":[{"location":"JP"}]}}"#)
+            }
+            if target == NodeDeepInspectionProbe.ripePrefixOverviewURL(for: "192.0.2.0/24") {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"data":{"resource":"192.0.2.0/24","asns":[{"asn":2527,"holder":"Sony"}]}}"#)
+            }
+            if target == NodeDeepInspectionProbe.dnsGooglePTRURL(for: "50.2.0.192.in-addr.arpa") {
+                return GeminiPage(url: url, status: 200, contentType: "application/json",
+                    html: #"{"Status":0,"Answer":[{"type":12,"data":"host.example."}]}"#)
+            }
+            Issue.record("Unexpected JSON channel URL: \(target)")
+            return GeminiPage(url: url, status: 500, contentType: "application/json", html: "{}")
+        }
+
+        // Unlock probes use the HTML page channel (8 MiB limit); this fixture exceeds the JSON 256 KiB limit.
+        let largeGeminiHTML = #"<script>window.WIZ_global_data={"45631641":true,"x":[4,2,1,200,"USA"]};</script>"#
+            + String(repeating: " ", count: 300_000)
+        let pageFetch: @Sendable (URL, String) async throws -> GeminiPage = { _, target in
+            await pageCounter.hit(target)
+            let url = URL(string: target)!
+            switch target {
+            case GeminiRegionProbe.url:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8", html: largeGeminiHTML)
+            case GeminiRegionProbe.googleLocationURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8",
+                    html: #"<html>{"INNERTUBE_CONTEXT_GL":"US"}</html>"#)
+            case GeminiRegionProbe.chatGPTTraceURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/plain", html: "fl=1\nloc=US\nip=192.0.2.50\n")
+            case GeminiRegionProbe.chatGPTURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8",
+                    html: #"<html class="chatgpt-theme"><title>ChatGPT</title></html>"#)
+            case NetworkDiagnosticsProbe.claudeTraceURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/plain", html: "fl=1\nloc=US\nip=192.0.2.50\n")
+            case NetworkDiagnosticsProbe.claudeURL:
+                return GeminiPage(url: url, status: 200, contentType: "text/html; charset=utf-8",
+                    html: "<html>Claude</html>")
+            default:
+                Issue.record("Unexpected HTML channel URL: \(target)")
+                return GeminiPage(url: url, status: 500, contentType: "text/html", html: "")
+            }
+        }
+
+        actor EventCollector {
+            var events: [BatchIPQualityEvent] = []
+            func append(_ event: BatchIPQualityEvent) { self.events.append(event) }
+            func snapshot() -> [BatchIPQualityEvent] { self.events }
+        }
+        let eventsA = EventCollector()
+        let eventsB = EventCollector()
+        async let outcomeA: BatchIPQualityOutcome = BatchIPQualityProbe.checkNodeMerged(
+            nodeName: "NodeA", proxy: proxy, includeIPv6: false, cache: cache, coordinator: coordinator,
+            stabilityIntervalMilliseconds: 0,
+            profileFetch: profileFetch, pageFetch: pageFetch,
+            onEvent: { await eventsA.append($0) })
+        async let outcomeB: BatchIPQualityOutcome = BatchIPQualityProbe.checkNodeMerged(
+            nodeName: "NodeB", proxy: proxy, includeIPv6: false, cache: cache, coordinator: coordinator,
+            stabilityIntervalMilliseconds: 0,
+            profileFetch: profileFetch, pageFetch: pageFetch,
+            onEvent: { await eventsB.append($0) })
+        let outcomeAValue = try await outcomeA
+        let outcomeBValue = try await outcomeB
+        let outcomes = [outcomeAValue, outcomeBValue]
+        for outcome in outcomes {
+            guard case let .succeeded(report) = outcome else {
+                Issue.record("Expected merged worker success")
+                continue
+            }
+            #expect(report.fraudScore == 12 && report.ipType == .residential)
+        }
+        for collector in [eventsA, eventsB] {
+            let events = await collector.snapshot()
+            let profileIndex = events.firstIndex { if case .nodeProfileCompleted = $0 { return true }; return false }
+            let inspectionIndex = events.firstIndex { if case .nodeInspectionCompleted = $0 { return true }; return false }
+            let targetRecords = events.compactMap { event -> (BatchAIUnlockTarget, NodeTargetCheckRecord)? in
+                if case let .nodeTargetCompleted(_, target, record) = event { return (target, record) }
+                return nil
+            }
+            #expect(targetRecords.count == 4)
+            let googleRecord = targetRecords.first { $0.0 == .googleLocation }?.1
+            let geminiRecord = targetRecords.first { $0.0 == .geminiAndGoogle }?.1
+            #expect(googleRecord?.result == .regionSupported("US"))
+            #expect(geminiRecord?.result == .regionSupported("USA"))
+            #expect(geminiRecord?.googleLocation == googleRecord?.result)
+            #expect(googleRecord?.observedIP == nil)
+            #expect(targetRecords.first { $0.0 == .chatGPT }?.1.observedIP == "192.0.2.50")
+            #expect(targetRecords.first { $0.0 == .claude }?.1.observedIP == "192.0.2.50")
+            #expect(profileIndex != nil && inspectionIndex != nil && profileIndex! < inspectionIndex!)
+            #expect(!events.contains { if case .nodeCompleted = $0 { return true }; return false })
+        }
+        #expect(await profileCounter.count(BatchIPQualityProbe.ipQueryURL(for: "192.0.2.50")) == 1)
+        // 2 nodes × (1 profile echo + 3 stability echoes); stability reuses profile metadata and adds no IPQuery.
+        #expect(await profileCounter.count(BatchIPQualityProbe.ipv4EchoURL) == 8)
+        #expect(await profileCounter.count(BatchIPQualityProbe.ipPureURL) == 2)
+        #expect(await profileCounter.count(BatchIPQualityProbe.ipv6EchoURL) == 0)
+        #expect(await profileCounter.count(BatchIPQualityProbe.ipWhoIsURL(for: "192.0.2.50")) == 1)
+        #expect(await profileCounter.count(NodeDeepInspectionProbe.ripeNetworkInfoURL(for: "192.0.2.50")) == 1)
+        #expect(await profileCounter.count(NodeDeepInspectionProbe.ripeRIRCountryURL(for: "192.0.2.50")) == 1)
+        #expect(await profileCounter.count(NodeDeepInspectionProbe.ripePrefixOverviewURL(for: "192.0.2.0/24")) == 1)
+        #expect(await profileCounter.count(NodeDeepInspectionProbe.dnsGooglePTRURL(for: "50.2.0.192.in-addr.arpa")) == 1)
+        let profileURLs = await profileCounter.snapshot().keys
+        let pageURLs = await pageCounter.snapshot().keys
+        #expect(!profileURLs.contains { $0.contains("gemini.google.com") || $0.contains("youtube.com") || $0.contains("chatgpt.com") || $0.contains("claude.ai") })
+        #expect(pageURLs.allSatisfy { $0.contains("gemini.google.com") || $0.contains("youtube.com") || $0.contains("chatgpt.com") || $0.contains("claude.ai") })
+        // Google is fetched once per node and shared by Gemini + Google and Google Geo (2 nodes → 2 requests, not 4).
+        #expect(await pageCounter.count(GeminiRegionProbe.googleLocationURL) == 2)
+        #expect(await pageCounter.count(GeminiRegionProbe.url) == 2)
+        #expect(await pageCounter.count(GeminiRegionProbe.chatGPTURL) == 2)
+        #expect(await pageCounter.count(NetworkDiagnosticsProbe.claudeURL) == 2)
+        let inspection = await eventsA.snapshot().compactMap { event -> NodeDeepInspectionReport? in
+            if case let .nodeInspectionCompleted(_, report) = event { return report }
+            return nil
+        }.first
+        #expect(inspection?.ripestat?.announcedPrefix == "192.0.2.0/24")
+        #expect(inspection?.ripestat?.rirCountry == "JP")
+        #expect(inspection?.ptrHostname == "host.example")
+        #expect(inspection?.providerEvidences.count == 3)
+        let stability = try #require(inspection?.stability)
+        #expect(stability.samples.count == 3)
+        #expect(stability.validSampleCount == 3)
+        #expect(stability.verdict == .stable)
+        #expect(stability.uniqueIPv4s == ["192.0.2.50"])
+        #expect(stability.samples.allSatisfy {
+            $0.ipv4 == "192.0.2.50" && $0.ipv6 == nil && $0.countryCode == "JP" && $0.asnNumber == "AS2527"
+        })
+    }
+
+    @Test func batchStabilitySamplingRespectsIPv6MetadataAvoidsIPQueryAndHandlesFailure() async throws {
+        let proxy = try #require(URL(string: "http://127.0.0.1:59205"))
+        let v4 = "192.0.2.60"
+        let v6 = "2001:db8::60"
+        actor Counter {
+            var counts: [String: Int] = [:]
+            func hit(_ url: String) { self.counts[url, default: 0] += 1 }
+            func count(_ url: String) -> Int { self.counts[url] ?? 0 }
+        }
+        let counter = Counter()
+        let fetch: @Sendable (URL, String, Int) async throws -> GeminiPage = { _, target, _ in
+            await counter.hit(target)
+            let url = URL(string: target)!
+            if target == BatchIPQualityProbe.ipv4EchoURL {
+                return GeminiPage(url: url, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.60"}"#)
+            }
+            if target == BatchIPQualityProbe.ipv6EchoURL {
+                return GeminiPage(url: url, status: 200, contentType: "application/json", html: #"{"ip":"2001:db8::60"}"#)
+            }
+            Issue.record("Stability must not fetch metadata: \(target)")
+            throw URLError(.badURL)
+        }
+        let ipv6Result = await NodeDeepInspectionProbe.sampleStabilityOverProxy(
+            proxy: proxy,
+            includeIPv6: true,
+            samples: 3,
+            intervalMilliseconds: 0,
+            knownMetadata: [v4: ExitStabilityIPMetadata(countryCode: "JP", asnNumber: "AS64512")],
+            fetchIPQueryMetadata: false,
+            failOnProxyError: false,
+            fetch: fetch)
+        guard case let .success(ipv6Report) = ipv6Result else {
+            Issue.record("Expected stable report with IPv6 sampling")
+            return
+        }
+        #expect(ipv6Report.samples.count == 3)
+        #expect(ipv6Report.validSampleCount == 3)
+        #expect(ipv6Report.verdict == .stable)
+        #expect(ipv6Report.uniqueIPv4s == [v4] && ipv6Report.uniqueIPv6s == [v6])
+        #expect(ipv6Report.samples.allSatisfy {
+            $0.ipv4 == v4 && $0.ipv6 == v6 && $0.countryCode == "JP" && $0.asnNumber == "AS64512"
+        })
+        #expect(await counter.count(BatchIPQualityProbe.ipv4EchoURL) == 3)
+        #expect(await counter.count(BatchIPQualityProbe.ipv6EchoURL) == 3)
+        #expect(await counter.count(BatchIPQualityProbe.ipQueryURL(for: v4)) == 0)
+        #expect(await counter.count(BatchIPQualityProbe.ipQueryURL(for: v6)) == 0)
+
+        // Ownership metadata can enrich samples after sampling (e.g. IPv6 country/ASN from dual-stack evidence).
+        let unenriched = ExitStabilityReport(sampledAt: Date(), samples: [
+            .init(sampleIndex: 1, ipv4: v4, ipv6: v6, countryCode: nil, asnNumber: nil),
+        ])
+        let ownership = NodeDeepInspectionReport(
+            nodeName: "Node",
+            inspectedAt: Date(),
+            primaryIPv4: v4,
+            primaryIPv6: v6,
+            alternateEgressIP: nil,
+            providerEvidences: [],
+            hasTypeConflict: false,
+            hasGeoProviderConflict: false,
+            rirBroadcastCountryMismatch: nil,
+            ripestat: nil,
+            ptrHostname: nil,
+            dualStack: DualStackComparison(ipv4: v4, ipv4Country: "JP", ipv4ASN: "AS64512", ipv4Type: .residential,
+                ipv6: v6, ipv6Country: "JP", ipv6ASN: "AS64512", ipv6Type: .residential),
+            stability: nil)
+        let enriched = NodeDeepInspectionProbe.enrichStability(unenriched, using: ownership)
+        #expect(enriched.samples.first?.countryCode == "JP" && enriched.samples.first?.asnNumber == "AS64512")
+
+        // A failed sample is recorded as invalid; the report is insufficient evidence, not stable.
+        actor Flaky {
+            var calls = 0
+            func failOnSecondIPv4() -> Bool {
+                self.calls += 1
+                return self.calls == 2
+            }
+        }
+        let flaky = Flaky()
+        let flakyFetch: @Sendable (URL, String, Int) async throws -> GeminiPage = { _, target, _ in
+            if target == BatchIPQualityProbe.ipv4EchoURL {
+                if await flaky.failOnSecondIPv4() { throw URLError(.timedOut) }
+                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json", html: #"{"ip":"192.0.2.60"}"#)
+            }
+            Issue.record("Unexpected fetch: \(target)")
+            throw URLError(.badURL)
+        }
+        let partial = await NodeDeepInspectionProbe.sampleStabilityOverProxy(
+            proxy: proxy,
+            includeIPv6: false,
+            samples: 3,
+            intervalMilliseconds: 0,
+            fetchIPQueryMetadata: false,
+            failOnProxyError: false,
+            fetch: flakyFetch)
+        guard case let .success(partialReport) = partial else {
+            Issue.record("Expected failed sample to be represented in report")
+            return
+        }
+        #expect(partialReport.samples.count == 3)
+        #expect(partialReport.validSampleCount == 2)
+        #expect(partialReport.samples[1].hasAnyEgress == false)
+        #expect(partialReport.verdict == .insufficientEvidence)
+
+        // Proxy-fatal echoes in batch mode also degrade to insufficient evidence instead of failing the node.
+        let allFailed = await NodeDeepInspectionProbe.sampleStabilityOverProxy(
+            proxy: proxy,
+            includeIPv6: false,
+            samples: 3,
+            intervalMilliseconds: 0,
+            fetchIPQueryMetadata: false,
+            failOnProxyError: false,
+            fetch: { _, _, _ in throw URLError(.cannotConnectToHost) })
+        guard case let .success(failedReport) = allFailed else {
+            Issue.record("Expected proxy failure to produce insufficient report")
+            return
+        }
+        #expect(failedReport.samples.count == 3 && failedReport.validSampleCount == 0)
+        #expect(failedReport.verdict == .insufficientEvidence)
+
+        // Cancellation stops sampling without touching the network.
+        let cancelledTask = Task {
+            try? await Task.sleep(for: .milliseconds(30))
+            return await NodeDeepInspectionProbe.sampleStabilityOverProxy(
+                proxy: proxy,
+                includeIPv6: true,
+                samples: 3,
+                intervalMilliseconds: 200,
+                fetchIPQueryMetadata: false,
+                failOnProxyError: false,
+                fetch: { _, _, _ in
+                    Issue.record("Cancelled stability sampling must not fetch")
+                    throw URLError(.badURL)
+                })
+        }
+        cancelledTask.cancel()
+        let cancelled = await cancelledTask.value
+        if case let .failure(error) = cancelled {
+            #expect(error is CancellationError)
+        } else {
+            Issue.record("Expected cancellation failure")
+        }
+    }
+
+    @Test func progressTracksSubtaskCompletionAndCancelKeepsProfile() throws {
+        let report = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.5","fraudScore":9}"#.utf8)))
+        var progress = BatchIPQualityProgress([
+            BatchIPQualityNodeItem(nodeName: "A", orderIndex: 0),
+            BatchIPQualityNodeItem(nodeName: "B", orderIndex: 1),
+        ])
+        progress.applyProfile("A", outcome: .succeeded(report), elapsedMs: 100)
+        #expect(progress.completedCount == 0 && !progress.isAllCompleted)
+        #expect(progress.items[0].status.report == report)
+        progress.applyProfile("B", outcome: .failed(reason: .timeout), elapsedMs: 500)
+        progress.cancel()
+        #expect(progress.completedCount == 0 && !progress.isAllCompleted)
+        #expect(progress.items[0].status.report == report)
+        #expect(progress.items[1].status.isFailure)
+        progress.resetForRetry(["A"])
+        #expect(progress.items[0].status == .pending)
+        progress.checking("A")
+        #expect(progress.items[0].status == .checking)
+    }
+
+    @MainActor
+    @Test func retrySaveMergesRecordsAndPrunesChangedExits() throws {
+        let env = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { env.clean() }
+        let model = env.model
+        let source = BatchUnlockSource.group("Test")
+        let nodes = ["A", "B"]
+        model.proxyGroups = [ProxyGroup(name: source.name, type: "Selector", now: "A", all: nodes)]
+        let selection = BatchUnlockCandidateBuilder.candidates(from: nodes, timedOutNodes: [], skipTimedOut: true)
+        let run = BatchIPQualityRun(model: model, source: source, selection: selection, skipTimedOut: true, includeIPv6: false)
+        let report1 = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.5","fraudScore":9}"#.utf8)))
+        let report2 = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.6","fraudScore":20}"#.utf8)))
+        let report3 = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.7","fraudScore":30}"#.utf8)))
+        let recordA = NodeTargetCheckRecord(target: .chatGPT, result: .regionSupported("US"), googleLocation: nil, observedIP: "192.0.2.5", checkedAt: Date(), elapsedMs: 100)
+        let recordB = NodeTargetCheckRecord(target: .claude, result: .regionSupported("US"), googleLocation: nil, observedIP: "192.0.2.6", checkedAt: Date(), elapsedMs: 120)
+        let recordA2 = NodeTargetCheckRecord(target: .claude, result: .regionSupported("US"), googleLocation: nil, observedIP: "192.0.2.7", checkedAt: Date(), elapsedMs: 110)
+        let stabilityA = ExitStabilityReport(sampledAt: Date(), samples: [
+            .init(sampleIndex: 1, ipv4: "192.0.2.5", ipv6: nil, countryCode: "JP", asnNumber: "AS2527"),
+            .init(sampleIndex: 2, ipv4: "192.0.2.5", ipv6: nil, countryCode: "JP", asnNumber: "AS2527"),
+            .init(sampleIndex: 3, ipv4: "192.0.2.5", ipv6: nil, countryCode: "JP", asnNumber: "AS2527"),
+        ])
+        let inspectionA = NodeDeepInspectionReport(nodeName: "A", inspectedAt: Date(), primaryIPv4: "192.0.2.5", primaryIPv6: nil, alternateEgressIP: nil, providerEvidences: [], hasTypeConflict: false, hasGeoProviderConflict: false, rirBroadcastCountryMismatch: nil, ripestat: nil, ptrHostname: nil, dualStack: nil, stability: stabilityA)
+        let inspectionB = NodeDeepInspectionReport(nodeName: "B", inspectedAt: Date(), primaryIPv4: "192.0.2.6", primaryIPv6: nil, alternateEgressIP: nil, providerEvidences: [], hasTypeConflict: false, hasGeoProviderConflict: false, rirBroadcastCountryMismatch: nil, ripestat: nil, ptrHostname: nil, dualStack: nil, stability: nil)
+        var rows: [BatchIPQualityNodeItem] = [
+            .init(nodeName: "A", orderIndex: 0, status: .completed(report: report1, elapsedMs: 10)),
+            .init(nodeName: "B", orderIndex: 1, status: .failed(reason: .timeout, elapsedMs: 500)),
+        ]
+        model.ipQualityHistory.save(rows, targetChecksByNode: ["A": [.chatGPT: recordA]], deepInspectionsByNode: ["A": inspectionA], for: run)
+        #expect(model.ipQualityHistory.lastCompleted(for: source, in: model)?.targetChecksByNode["A"]?[.chatGPT] == recordA)
+        #expect(model.ipQualityHistory.lastCompleted(for: source, in: model)?.deepInspectionsByNode["A"] == inspectionA)
+        #expect(model.ipQualityHistory.lastCompleted(for: source, in: model)?.deepInspectionsByNode["A"]?.stability == stabilityA)
+
+        rows[1].status = .completed(report: report2, elapsedMs: 20)
+        model.ipQualityHistory.save(
+            rows,
+            targetChecksByNode: ["A": [.chatGPT: recordA], "B": [.claude: recordB]],
+            deepInspectionsByNode: ["A": inspectionA, "B": inspectionB],
+            for: run)
+        let retried = try #require(model.ipQualityHistory.lastCompleted(for: source, in: model))
+        #expect(retried.targetChecksByNode["A"]?[.chatGPT] == recordA)
+        #expect(retried.targetChecksByNode["B"]?[.claude] == recordB)
+        #expect(retried.deepInspectionsByNode["A"] == inspectionA && retried.deepInspectionsByNode["B"] == inspectionB)
+
+        rows[0].status = .completed(report: report3, elapsedMs: 15)
+        model.ipQualityHistory.save(
+            rows,
+            targetChecksByNode: ["A": [.claude: recordA2], "B": [.claude: recordB]],
+            deepInspectionsByNode: ["A": inspectionB, "B": inspectionB],
+            for: run)
+        let changed = try #require(model.ipQualityHistory.lastCompleted(for: source, in: model))
+        #expect(changed.targetChecksByNode["A"]?[.chatGPT] == nil)
+        #expect(changed.targetChecksByNode["A"]?[.claude] == recordA2)
+        #expect(changed.deepInspectionsByNode["A"] == inspectionB)
+        #expect(changed.targetChecksByNode["B"]?[.claude] == recordB)
+    }
+
+    @Test func aiAutoTriggerRequiresConfiguredSuccessAndEnvironment() {
+        #expect(BatchIPQualityAIAutoTrigger.shouldAutoGenerate(aiConfigured: true, isCancelled: false, validNodeCount: 1, environmentValid: true))
+        #expect(!BatchIPQualityAIAutoTrigger.shouldAutoGenerate(aiConfigured: false, isCancelled: false, validNodeCount: 1, environmentValid: true))
+        #expect(!BatchIPQualityAIAutoTrigger.shouldAutoGenerate(aiConfigured: true, isCancelled: true, validNodeCount: 1, environmentValid: true))
+        #expect(!BatchIPQualityAIAutoTrigger.shouldAutoGenerate(aiConfigured: true, isCancelled: false, validNodeCount: 0, environmentValid: true))
+        #expect(!BatchIPQualityAIAutoTrigger.shouldAutoGenerate(aiConfigured: true, isCancelled: false, validNodeCount: 1, environmentValid: false))
+    }
+
+    @Test func unlockedCountSortAndAllUnlockedFilter() throws {
+        let report = try #require(BatchIPQualityProbe.parseIPPure(Data(#"{"ip":"192.0.2.10","fraudScore":9}"#.utf8)))
+        let items = ["Low", "High", "All"].enumerated().map { index, name in
+            BatchIPQualityNodeItem(nodeName: name, orderIndex: index, status: .completed(report: report, elapsedMs: 10))
+        }
+        func record(_ target: BatchAIUnlockTarget, unlocked: Bool) -> NodeTargetCheckRecord {
+            NodeTargetCheckRecord(
+                target: target,
+                result: unlocked ? .regionSupported("US") : .regionRestricted("CN"),
+                googleLocation: nil,
+                observedIP: nil,
+                checkedAt: Date(),
+                elapsedMs: 10)
+        }
+        let checks: [String: [BatchAIUnlockTarget: NodeTargetCheckRecord]] = [
+            "Low": [.chatGPT: record(.chatGPT, unlocked: true)],
+            "High": [.chatGPT: record(.chatGPT, unlocked: true), .claude: record(.claude, unlocked: true)],
+            "All": Dictionary(uniqueKeysWithValues: BatchAIUnlockTarget.allCases.map { ($0, record($0, unlocked: true)) }),
+        ]
+        let sorted = BatchIPQualityCandidateBuilder.sortedItems(items, sortBy: .unlockedCount, targetChecks: checks)
+        #expect(sorted.map(\.nodeName) == ["All", "High", "Low"])
+        let allUnlocked = items.filter {
+            BatchIPQualityFilter.allUnlocked.matches($0.status, targetChecks: checks[$0.nodeName] ?? [:])
+        }
+        #expect(allUnlocked.map(\.nodeName) == ["All"])
+        #expect(!BatchIPQualityFilter.allUnlocked.matches(items[0].status, targetCheck: nil))
+    }
+
+    @Test func coordinatorCoolsDownOwnershipSources() async {
+        let coordinator = BatchIPQualityFetchCoordinator()
+        await coordinator.recordRateLimit(for: .ripeStat, retryAfterSeconds: 30)
+        await coordinator.recordRateLimit(for: .dnsGoogle, retryAfterSeconds: 30)
+        #expect(await coordinator.isCoolingDown(.ripeStat))
+        #expect(await coordinator.isCoolingDown(.dnsGoogle))
+        #expect(!(await coordinator.isCoolingDown(.ipPure)))
     }
 }

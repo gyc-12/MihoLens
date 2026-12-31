@@ -127,8 +127,204 @@ struct GeminiRegionTests {
         #expect(ChatGPTRegionEvaluation(trace: usTrace, page: okPage).regionResult == .regionSupported("US"))
         #expect(ChatGPTRegionEvaluation(trace: hkTrace, page: okPage).regionResult == .regionRestricted("HK"))
         #expect(ChatGPTRegionEvaluation(trace: usTrace, page: blockedPage).regionResult == .regionRestricted("US"))
-        #expect(ChatGPTRegionEvaluation(trace: usTrace, page: challengePage).regionResult == .indeterminate)
+        #expect(ChatGPTRegionEvaluation(trace: usTrace, page: challengePage).regionResult == .unconfirmed(.challenge))
         #expect(ChatGPTRegionEvaluation(trace: nil, page: okPage).regionResult == .indeterminate)
+    }
+
+    @Test func processCaptureHandlesHighConcurrencyFastExitAndLargeOutput() async throws {
+        let count = 32
+        let clock = ContinuousClock()
+        let started = clock.now
+        let outputs = try await withThrowingTaskGroup(of: (Int, GeminiProcessOutput).self) { group in
+            for index in 0..<count {
+                group.addTask {
+                    let script = "printf 'payload-\(index)-'; i=0; while [ \"$i\" -lt 64 ]; do printf '0123456789abcdef'; i=$((i+1)); done"
+                    let output = try await GeminiRegionProbe.captureProcess(
+                        executableURL: URL(fileURLWithPath: "/bin/sh"),
+                        arguments: ["-c", script],
+                        maxBytes: 4096,
+                        hardTimeout: .seconds(5))
+                    return (index, output)
+                }
+            }
+            var results: [(Int, GeminiProcessOutput)] = []
+            for try await item in group { results.append(item) }
+            return results
+        }
+        #expect(clock.now - started < .seconds(5))
+        #expect(outputs.count == count)
+        for (index, output) in outputs {
+            #expect(output.exitStatus == 0)
+            let expected = "payload-\(index)-" + String(repeating: "0123456789abcdef", count: 64)
+            #expect(String(decoding: output.data, as: UTF8.self) == expected)
+        }
+
+        // Larger output must be fully drained even when the child exits before the reader finishes.
+        let large = try await GeminiRegionProbe.captureProcess(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "/usr/bin/yes '0123456789abcdef' | /usr/bin/head -c 100000"],
+            maxBytes: 128 * 1024,
+            hardTimeout: .seconds(5))
+        #expect(large.exitStatus == 0)
+        #expect(large.data.count == 100_000)
+        #expect(String(decoding: large.data.prefix(16), as: UTF8.self) == "0123456789abcdef")
+    }
+
+    @Test func processCaptureHardTimeoutTerminatesHangingChildAndResumesBounded() async throws {
+        let directory = try self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pidFile = directory.appendingPathComponent("timeout.pid")
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        do {
+            _ = try await GeminiRegionProbe.captureProcess(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "echo $$ > \"$1\"; exec /bin/sleep 30", "sh", pidFile.path],
+                maxBytes: 4096,
+                hardTimeout: .milliseconds(250))
+            Issue.record("Expected hard timeout for a hanging subprocess")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        } catch {
+            Issue.record("Expected URLError.timedOut, got \(error)")
+        }
+
+        let elapsed = clock.now - started
+        #expect(elapsed >= .milliseconds(200))
+        #expect(elapsed < .seconds(3))
+        let pid = try #require(await self.waitForPID(in: pidFile))
+        let exited = await self.waitForProcessExit(pid)
+        if !exited { _ = Darwin.kill(pid, SIGKILL) }
+        #expect(exited)
+    }
+
+    @Test func processCaptureCancellationTerminatesChildAndResumesImmediately() async throws {
+        let directory = try self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pidFile = directory.appendingPathComponent("cancel.pid")
+        let task = Task {
+            try await GeminiRegionProbe.captureProcess(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "echo $$ > \"$1\"; exec /bin/sleep 30", "sh", pidFile.path],
+                maxBytes: 4096,
+                hardTimeout: .seconds(10))
+        }
+        let pid = try #require(await self.waitForPID(in: pidFile))
+        let clock = ContinuousClock()
+        let started = clock.now
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("Expected cancellation")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            Issue.record("Expected CancellationError, got \(error)")
+        }
+        #expect(clock.now - started < .seconds(2))
+        let exited = await self.waitForProcessExit(pid)
+        if !exited { _ = Darwin.kill(pid, SIGKILL) }
+        #expect(exited)
+    }
+
+    @Test func processCaptureStopsOversizedOutputAndTerminatesProducer() async throws {
+        let directory = try self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pidFile = directory.appendingPathComponent("overflow.pid")
+        let clock = ContinuousClock()
+        let started = clock.now
+
+        do {
+            _ = try await GeminiRegionProbe.captureProcess(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "echo $$ > \"$1\"; exec /usr/bin/yes '0123456789abcdef'", "sh", pidFile.path],
+                maxBytes: 1024,
+                hardTimeout: .seconds(5))
+            Issue.record("Expected response-too-large failure")
+        } catch let error as URLError {
+            #expect(error.code == .dataLengthExceedsMaximum)
+        } catch {
+            Issue.record("Expected URLError.dataLengthExceedsMaximum, got \(error)")
+        }
+
+        #expect(clock.now - started < .seconds(3))
+        let pid = try #require(await self.waitForPID(in: pidFile))
+        let exited = await self.waitForProcessExit(pid)
+        if !exited { _ = Darwin.kill(pid, SIGKILL) }
+        #expect(exited)
+    }
+
+    @Test func processCaptureLostTerminationNotificationStillBoundsAndCleansUp() async throws {
+        // EOF arrived, but the termination notification never reaches the coordinator.
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            _ = try await GeminiRegionProbe.captureProcess(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "printf 'done'"],
+                maxBytes: 1024,
+                hardTimeout: .milliseconds(200),
+                terminationNotificationEnabled: false)
+            Issue.record("Expected timeout when termination notification is lost")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        } catch {
+            Issue.record("Expected URLError.timedOut, got \(error)")
+        }
+        #expect(clock.now - started >= .milliseconds(150))
+        #expect(clock.now - started < .seconds(3))
+
+        // A still-running child with lost exit notification is also bounded and terminated.
+        let directory = try self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pidFile = directory.appendingPathComponent("lost.pid")
+        do {
+            _ = try await GeminiRegionProbe.captureProcess(
+                executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "echo $$ > \"$1\"; exec /bin/sleep 30", "sh", pidFile.path],
+                maxBytes: 1024,
+                hardTimeout: .milliseconds(250),
+                terminationNotificationEnabled: false)
+            Issue.record("Expected timeout with a hanging child and lost notification")
+        } catch let error as URLError {
+            #expect(error.code == .timedOut)
+        } catch {
+            Issue.record("Expected URLError.timedOut, got \(error)")
+        }
+        let pid = try #require(await self.waitForPID(in: pidFile))
+        let exited = await self.waitForProcessExit(pid)
+        if !exited { _ = Darwin.kill(pid, SIGKILL) }
+        #expect(exited)
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("miholens-curl-process-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
+    }
+
+    private func waitForPID(in file: URL, timeout: Duration = .seconds(3)) async -> pid_t? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if let raw = try? String(contentsOf: file, encoding: .utf8),
+               let pid = pid_t(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+            {
+                return pid
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return nil
+    }
+
+    private func waitForProcessExit(_ pid: pid_t, timeout: Duration = .seconds(3)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if Darwin.kill(pid, 0) != 0, errno == ESRCH { return true }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return Darwin.kill(pid, 0) != 0 && errno == ESRCH
     }
 
     private struct Controller: MihomoAPITransporting {
@@ -153,9 +349,18 @@ struct GeminiRegionTests {
             }
             #expect(result == .regionRestricted(nil))
         }
-        #expect(await ReachabilitySite.gemini.check(group: "us", client: Controller(config: #"{"port":0,"socks-port":99999}"#), proxyHost: "remote.example") == .proxyUnavailable)
-        #expect(await ReachabilitySite.chatGPTRegion.check(group: "us", client: Controller(config: #"{"port":0}"#), proxyHost: "remote.example") == .proxyUnavailable)
-        #expect(await ReachabilitySite.gemini.check(group: "us", client: Controller(config: "invalid"), proxyHost: nil) == .controllerError)
+        #expect(await GeminiRegionProbe.check(client: Controller(config: #"{"port":0,"socks-port":99999}"#), host: "remote.example") { _, _ in
+            Issue.record("No proxy port should not fetch")
+            throw URLError(.badURL)
+        } == .proxyUnavailable)
+        #expect(await GeminiRegionProbe.checkChatGPT(client: Controller(config: #"{"port":0}"#), host: "remote.example") { _, _ in
+            Issue.record("No proxy port should not fetch")
+            throw URLError(.badURL)
+        } == .proxyUnavailable)
+        #expect(await GeminiRegionProbe.check(client: Controller(config: "invalid"), host: nil) { _, _ in
+            Issue.record("Invalid config should not fetch")
+            throw URLError(.badURL)
+        } == .controllerError)
         let result = await GeminiRegionProbe.check(client: Controller(config: #"{"port":8001}"#), host: "localhost") { _, _ in throw URLError(.timedOut) }
         #expect(result == .timeout)
     }
@@ -198,7 +403,7 @@ struct GeminiRegionTests {
             _ = send(socket, response, response.count, 0)
             return String(decoding: buffer.prefix(max(0, count)), as: UTF8.self)
         }
-        let result = await ReachabilitySite.gemini.check(group: "unused", client: Controller(config: "{\"port\":\(port)}"), proxyHost: "127.0.0.1")
+        let result = await GeminiRegionProbe.check(proxy: URL(string: "http://127.0.0.1:\(port)")!)
         let request = await server.value
         #expect(request.hasPrefix("CONNECT gemini.google.com:443 HTTP/"))
         #expect(!request.lowercased().contains("authorization:"))

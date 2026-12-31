@@ -214,110 +214,24 @@ struct RoutingDiagnosticsTests {
 }
 
 extension RoutingDiagnosticsTests {
-    @Test func egressIntelligenceCombinesCountryTypeFlagsAndAbuseScores() throws {
-        let info = try #require(NetworkDiagnosticsProbe.decodeEgressInfo(from: #"{"ip":"192.0.2.1","country":"JP","org":"Example ISP"}"#))
-        func classify(_ object: String) throws -> EgressIPIntelligence { try #require(EgressIPIntelligence.classify(Data(object.utf8), for: info)) }
-        let clean = try classify(#"{"asn":{"asn":64500,"type":"isp","country":"jp","org":"Example ISP"},"location":{"country_code":"JP"},"is_proxy":false}"#)
-        #expect(clean.ipType == .residential && clean.ipOrigin == .native(country: "JP") && clean.riskLevel == .clean)
-        #expect(clean.asnNumber == "AS64500" && clean.asnOrg == "Example ISP")
-        let hosted = try classify(#"{"is_datacenter":true,"is_vpn":true,"is_proxy":true,"asn":{"type":"isp","country":"us"},"location":{"country_code":"JP"}}"#)
-        #expect(hosted.ipOrigin == .broadcast(asnCountry: "US", locationCountry: "JP") && hosted.ipType == .hosting)
-        #expect(hosted.riskLevel == .moderate && Set(hosted.riskFlags) == [.vpn, .proxy, .datacenter])
-        let scored = try classify(#"{"company":{"type":"business","abuser_score":"0.1016 (High)"},"asn":{"country":"invalid"},"location":{"country_code":"JP"}}"#)
-        #expect(scored.ipType == .business && scored.riskLevel == .high && scored.abuserScore == "0.1016 (High)" && scored.ipOrigin == .unknown)
-        let tor = try classify(#"{"is_tor":true,"is_abuser":true,"asn":{"type":"education"}}"#)
-        #expect(tor.ipType == .education && tor.riskLevel == .high && Set(tor.riskFlags) == [.tor, .abuser])
-        #expect(EgressIPIntelligence.classify(Data("{}".utf8), for: info) == nil)
-        #expect(EgressIPIntelligence.classify(Data(#"{"ip":"198.51.100.2","is_tor":true}"#.utf8), for: info) == nil)
-        #expect(EgressIPIntelligence.fallback(org: "AS24940 Hetzner Online")?.ipType == .hosting)
-        #expect(EgressIPIntelligence.fallback(org: "Local broadband") == nil)
-
-        let pureNative = try classify(#"{"ip":"192.0.2.1","asn":2527,"asOrganization":"Sony Network Communications Inc.","countryCode":"JP","fraudScore":12,"isResidential":true,"isBroadcast":false}"#)
-        #expect(pureNative.ipType == .residential && pureNative.ipOrigin == .native(country: "JP") && pureNative.riskLevel == .clean)
-        #expect(pureNative.asnNumber == "AS2527" && pureNative.abuserScore == "12/100")
-
-        let pureBroadcast = try classify(#"{"ip":"192.0.2.1","asn":13335,"asOrganization":"Cloudflare, Inc.","countryCode":"JP","fraudScore":75,"isResidential":false,"isBroadcast":true}"#)
-        #expect(pureBroadcast.ipType == .hosting && pureBroadcast.ipOrigin == .broadcast(asnCountry: nil, locationCountry: "JP") && pureBroadcast.riskLevel == .high)
-
-        let ipQueryRes = try classify(#"{"ip":"192.0.2.1","isp":{"asn":"AS2527","org":"Sony Network Communications Inc.","isp":"Sony Network Communications Inc."},"location":{"country_code":"JP"},"risk":{"is_mobile":false,"is_vpn":false,"is_tor":false,"is_proxy":false,"is_datacenter":false,"risk_score":0}}"#)
-        #expect(ipQueryRes.ipType == .residential && ipQueryRes.riskLevel == .clean && ipQueryRes.asnNumber == "AS2527" && ipQueryRes.abuserScore == "0/100")
-    }
-
-    @Test(arguments: [200, 429, 408]) func egressPublishesBaseBeforeOneSameProxyLookup(status: Int) async throws {
-        struct Controller: MihomoAPITransporting {
-            func request<Value: Decodable>(_ endpoint: Endpoint) async throws -> Value {
-                guard case .getConfigs = endpoint else { throw APIError.invalidURL }
-                return try JSONDecoder().decode(Value.self, from: Data(#"{"mixed-port":9876}"#.utf8))
-            }
-            func requestNoResponse(_ endpoint: Endpoint) async throws {}
-        }
-        actor Observations {
-            var calls: [String] = [], base: [EgressCheckResult] = []
-            func record(_ url: String) { calls.append(url) }
-            func publish(_ value: EgressCheckResult) { base.append(value) }
-        }
-        let seen = Observations()
-        let pureURL = NetworkDiagnosticsProbe.ipPureURL
-        let queryURL = NetworkDiagnosticsProbe.ipQueryBaseURL + "192.0.2.10"
-        let result = await NetworkDiagnosticsProbe.checkEgress(client: Controller(), host: "127.0.0.1", fetch: { proxy, target in
-            #expect(proxy.host == "127.0.0.1" && proxy.port == 9876)
-            await seen.record(target)
-            var body = "{}", code = 200
-            switch target {
-            case NetworkDiagnosticsProbe.ipInfoURL: code = 503
-            case NetworkDiagnosticsProbe.ipv4FallbackURL: body = #"{"ip":"192.0.2.10"}"#
-            case NetworkDiagnosticsProbe.ipv6URL: body = #"{"ip":"2001:db8::1"}"#
-            case pureURL:
-                #expect(await !seen.base.isEmpty)
-                if status == 408 { throw URLError(.timedOut) }
-                code = status
-                body = #"{"ip":"192.0.2.10","asn":2527,"countryCode":"JP","isResidential":true,"isBroadcast":false,"fraudScore":5}"#
-            case queryURL:
-                if status == 408 { throw URLError(.timedOut) }
-                code = status
-                body = "{}"
-            default: Issue.record("Unexpected URL: \(target)"); throw URLError(.badURL)
-            }
-            return GeminiPage(url: URL(string: target)!, status: code, contentType: "application/json", html: body)
-        }, onBase: { await seen.publish($0) })
-        guard case let .resolved(v4, v6) = result else { Issue.record("Expected base IPs"); return }
-        #expect(v4?.ip == "192.0.2.10" && v6 == "2001:db8::1")
-        #expect(v4?.intelligence?.riskLevel == (status == 200 ? .clean : nil))
-        #expect(v4?.intelligence?.ipOrigin == (status == 200 ? .native(country: "JP") : nil))
-        #expect(await seen.calls.filter { $0 == pureURL }.count == 1)
-        #expect(await seen.calls.filter { $0 == queryURL }.count == (status == 200 ? 0 : 1))
-    }
-
-    @Test func egressFallsBackToIPQueryWhenIPPureMismatchesIP() async throws {
-        struct Controller: MihomoAPITransporting {
-            func request<Value: Decodable>(_ endpoint: Endpoint) async throws -> Value {
-                guard case .getConfigs = endpoint else { throw APIError.invalidURL }
-                return try JSONDecoder().decode(Value.self, from: Data(#"{"mixed-port":9876}"#.utf8))
-            }
-            func requestNoResponse(_ endpoint: Endpoint) async throws {}
-        }
-        let queryURL = NetworkDiagnosticsProbe.ipQueryBaseURL + "92.202.243.31"
-        let result = await NetworkDiagnosticsProbe.checkEgress(client: Controller(), host: "127.0.0.1", fetch: { _, target in
-            switch target {
-            case NetworkDiagnosticsProbe.ipInfoURL:
-                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
-                                  html: #"{"ip":"92.202.243.31","country":"JP","org":"AS2527 Sony Network Communications Inc."}"#)
-            case NetworkDiagnosticsProbe.ipv6URL:
-                return GeminiPage(url: URL(string: target)!, status: 503, contentType: "", html: "")
-            case NetworkDiagnosticsProbe.ipPureURL:
-                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
-                                  html: #"{"ip":"104.28.224.153","isResidential":false,"isBroadcast":false,"fraudScore":66}"#)
-            case queryURL:
-                return GeminiPage(url: URL(string: target)!, status: 200, contentType: "application/json",
-                                  html: #"{"ip":"92.202.243.31","isp":{"asn":"AS2527","org":"Sony Network Communications Inc."},"risk":{"is_datacenter":false,"is_vpn":false,"is_proxy":false,"is_tor":false,"risk_score":0}}"#)
-            default:
-                throw URLError(.badURL)
-            }
-        })
-        guard case let .resolved(v4, _) = result else { Issue.record("Expected IPv4"); return }
-        let intel = try #require(v4?.intelligence)
-        #expect(intel.ipType == .residential)
-        #expect(intel.riskLevel == .clean)
-        #expect(intel.asnNumber == "AS2527")
+    @Test func sharedEgressParsingAndUnifiedRiskRules() throws {
+        #expect(EgressIPIntelligence.country("jp") == "JP")
+        #expect(EgressIPIntelligence.strictBool(NSNumber(value: true)) == true)
+        #expect(EgressIPIntelligence.strictBool(NSNumber(value: 1)) == nil)
+        #expect(EgressIPIntelligence.strictScore(NSNumber(value: 15.6)) == 16)
+        #expect(EgressIPIntelligence.strictScore(NSNumber(value: true)) == nil)
+        #expect(EgressIPIntelligence.strictScore(NSNumber(value: 101)) == nil)
+        #expect(EgressIPIntelligence.connectionType("ISP") == .isp)
+        #expect(EgressIPIntelligence.connectionType("residential") == .residential)
+        #expect(EgressIPIntelligence.asnTag(64500) == "AS64500")
+        #expect(EgressIPIntelligence.cloudOrg("Hetzner Online") == true)
+        #expect(EgressIPIntelligence.riskFlagCoverage(in: ["is_proxy": false, "is_vpn": false, "is_tor": false]) == .complete)
+        #expect(EgressIPIntelligence.riskFlagCoverage(in: ["is_proxy": false]) == .partial)
+        #expect(EgressIPIntelligence.riskFlagCoverage(in: [:]) == .unchecked)
+        #expect(EgressIPIntelligence.unifiedRiskLevel(score: 5, flags: [.tor]) == .high)
+        #expect(EgressIPIntelligence.unifiedRiskLevel(score: 5, flags: [.vpn]) == .moderate)
+        #expect(EgressIPIntelligence.unifiedRiskLevel(score: 45, flags: []) == .moderate)
+        #expect(EgressIPIntelligence.unifiedRiskLevel(score: 12, flags: []) == .clean)
+        #expect(EgressIPIntelligence.unifiedRiskLevel(score: nil, flags: []) == .unknown)
     }
 }
