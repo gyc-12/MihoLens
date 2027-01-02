@@ -52,15 +52,15 @@ sudo rm -f /Library/LaunchDaemons/io.github.gyc-12.MihoLens.helper.plist \
 
 ## 配置导入或重载失败
 
-MihoLens 会调用 Mihomo 校验 YAML。请在「日志」中查看错误行号，检查缩进、代理组引用、规则提供者与端口冲突。修正后重新导入，或执行一次「启动 / 重启内核」。
+MihoLens 会调用 Mihomo 校验 YAML。请在「日志」中查看错误行号，检查缩进、代理组引用、规则集与端口冲突。修正后重新导入，或执行一次「启动 / 重启内核」。
 
 ## 日志中出现错误或警告
 
 - `global-client-fingerprint` 已被新版内核移除。请检查配置来源；应用不会擅自修改供应商提供的节点定义。
 - macOS 若提示 `Unsupported tunName(Meta)`，内核会自动选择可用的设备名。这和授权失败是两件事。
 - `initial rule provider` 或 `Error downloading UI` 后出现 `EOF`：下载中断。检查对应规则源或外部面板资源是否可达，恢复后再手动刷新。
-- 若同一时段大量出现 `dns resolve failed`、`context deadline exceeded` 或 `i/o timeout`，先区分是单个节点还是多个策略组受影响。它们不等同于内核崩溃。
-- 测速返回 404 时，应用会检查可唯一定位的提供者节点，或刷新过期的列表。其它控制器错误会标出操作类型，不含节点名称和请求查询参数。
+- 若同一时段大量出现 `dns resolve failed`、`context deadline exceeded` 或 `i/o timeout`，先区分是单个节点还是多个代理组受影响。它们不等同于内核崩溃。
+- 测速返回 404 时，应用会检查可唯一定位的提供商节点，或刷新过期的列表。其它控制器错误会标出操作类型，不含节点名称和请求查询参数。
 - 批量检测连续 90 秒没有完成任何节点时，会停止本次临时检测并提示重试，不停止主内核；持续有结果的批次不限制总时长。
 
 ## 订阅更新失败

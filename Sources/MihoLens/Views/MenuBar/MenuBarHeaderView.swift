@@ -3,6 +3,32 @@ import SwiftUI
 // swiftlint:disable:next type_name
 private typealias T = MenuBarLayoutTokens
 
+extension CompactMenuItem {
+    /// Low-frequency header actions, kept away from the start/stop button.
+    @MainActor
+    static func panelActions(model: AppViewModel, isSwitchingMachine: Bool) -> [Self] {
+        [
+            .action(model.tr("ui.action.open_webui"), isDisabled: isSwitchingMachine, symbol: "safari") {
+                model.openControllerWebUI()
+            },
+            .action(model.tr("ui.quick_rule.browser"), isDisabled: !model.canEditQuickRules, symbol: "plus.circle",
+                    toolTip: model.isRemoteTarget ? model.tr("ui.quick_rule.local_only") : nil) {
+                Task { await model.openBrowserQuickRule() }
+            },
+            .separator,
+            .action(model.tr("app.primary.restart"),
+                    isDisabled: model.isRemoteTarget || !model.isRuntimeRunning || !model.isPrimaryCoreActionEnabled,
+                    symbol: "arrow.clockwise") {
+                Task { await model.performPrimaryCoreAction() }
+            },
+            .separator,
+            .action(model.tr("ui.action.quit_app"), symbol: "power") {
+                Task { await model.quitApp() }
+            },
+        ]
+    }
+}
+
 struct MenuBarHeaderView: TranslatingView {
     @EnvironmentObject var appViewModel: AppViewModel
     @EnvironmentObject var remoteMachineStore: RemoteMachineStore
@@ -61,19 +87,6 @@ struct MenuBarHeaderView: TranslatingView {
 
                     HStack(spacing: T.space4) {
                         self.headerConnectionControl
-                        self.headerControllerWebUIButton
-                        self.compactAsyncIconButton(
-                            symbol: "globe",
-                            label: self.tr(self.appViewModel.isRemoteTarget ? "ui.quick_rule.local_only" : "ui.quick_rule.browser"),
-                            tint: self.nativeInfo.opacity(T.Opacity.solid),
-                            baseTint: self.nativeSecondaryLabel,
-                            size: 18,
-                            fontSize: T.FontSize.caption)
-                        {
-                            await self.appViewModel.openBrowserQuickRule()
-                        }
-                        .disabled(!self.appViewModel.canEditQuickRules)
-                        .opacity(self.appViewModel.canEditQuickRules ? 1 : 0.45)
                         if self.appViewModel.isExternalControllerWildcardIPv4 {
                             self.headerControllerWarningIcon
                         }
@@ -93,17 +106,6 @@ struct MenuBarHeaderView: TranslatingView {
                 }
 
                 self.compactTopIcon(
-                    "arrow.clockwise",
-                    label: self.appViewModel.primaryCoreActionLabel,
-                    toneOverride: nativeInfo)
-                {
-                    await self.appViewModel.performPrimaryCoreAction()
-                }
-                .disabled(self.appViewModel.isRemoteTarget || !self.appViewModel.isPrimaryCoreActionEnabled)
-                .opacity((self.appViewModel.isRemoteTarget || !self.appViewModel.isPrimaryCoreActionEnabled) ? 1 * 0.6 :
-                    1)
-
-                self.compactTopIcon(
                     self.appViewModel.isRuntimeRunning ? "stop.circle" : "play.circle",
                     label: self.appViewModel.isRuntimeRunning ? self.tr("ui.action.stop") : self
                         .tr("app.primary.start"),
@@ -118,9 +120,10 @@ struct MenuBarHeaderView: TranslatingView {
                 .disabled(self.appViewModel.isRemoteTarget || self.appViewModel.isCoreActionProcessing)
                 .opacity((self.appViewModel.isRemoteTarget || self.appViewModel.isCoreActionProcessing) ? 0.6 : 1)
 
-                self.compactTopIcon("power", label: self.tr("ui.action.quit"), warning: true) {
-                    await self.appViewModel.quitApp()
-                }
+                self.compactIconMenu(
+                    symbol: "ellipsis.circle",
+                    label: self.tr("ui.action.more"),
+                    items: CompactMenuItem.panelActions(model: self.appViewModel, isSwitchingMachine: self.isSwitchingMachine))
             }
             .padding(3)
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -236,21 +239,6 @@ struct MenuBarHeaderView: TranslatingView {
             .foregroundStyle(nativeWarning)
             .help(self.tr("ui.controller.lan_warning"))
             .accessibilityLabel(self.tr("ui.controller.lan_warning"))
-    }
-
-    var headerControllerWebUIButton: some View {
-        self.compactIconButton(
-            symbol: "safari",
-            label: self.tr("ui.action.open_webui"),
-            tint: self.nativeInfo.opacity(T.Opacity.solid),
-            baseTint: self.nativeSecondaryLabel,
-            size: 18,
-            fontSize: T.FontSize.caption)
-        {
-            self.appViewModel.openControllerWebUI()
-        }
-        .disabled(self.isSwitchingMachine)
-        .opacity(self.isSwitchingMachine ? 0.6 : 1)
     }
 
     func headerPopoverSection(_ title: String) -> some View {

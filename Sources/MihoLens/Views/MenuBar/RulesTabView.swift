@@ -3,6 +3,40 @@ import SwiftUI
 // swiftlint:disable:next type_name
 private typealias T = MenuBarLayoutTokens
 
+enum RulesSourceFilter: CaseIterable, Identifiable {
+    case all, custom
+
+    var id: Self { self }
+    var titleKey: String { self == .all ? "ui.native_rule.all" : "ui.native_rule.custom_short" }
+}
+
+extension CompactMenuItem {
+    @MainActor
+    static func ruleActions(
+        model: AppViewModel,
+        groupByPolicy: Binding<Bool>,
+        sortByHits: Binding<Bool>,
+        refresh: @escaping @MainActor () -> Void) -> [Self]
+    {
+        [
+            .action(model.tr("ui.app_rule.title"), isDisabled: !model.canEditApplicationRules, symbol: "app.badge") {
+                Task { await model.openApplicationRuleEditor() }
+            },
+            .separator,
+            .toggle(model.tr("ui.rules.group.toggle"), isOn: groupByPolicy.wrappedValue) { groupByPolicy.wrappedValue = $0 },
+            .toggle(model.tr("ui.diagnostics.sort_hits"), isOn: sortByHits.wrappedValue) { sortByHits.wrappedValue = $0 },
+            .separator,
+            .action(model.tr("ui.rules.refresh"), isDisabled: model.proxyStore.isRuleProvidersRefreshing,
+                    symbol: "arrow.clockwise", handler: refresh),
+            .action(model.tr("ui.diagnostics.update_rule_providers"),
+                    isDisabled: !model.isRuntimeRunning || model.proxyStore.isRuleProvidersRefreshing,
+                    symbol: "arrow.triangle.2.circlepath") {
+                Task { await model.refreshRuleProviders() }
+            },
+        ]
+    }
+}
+
 struct RulesTabView: TranslatingView {
     @EnvironmentObject var appViewModel: AppViewModel
     @EnvironmentObject var proxyStore: ProxyStore
@@ -113,49 +147,50 @@ struct RulesTabView: TranslatingView {
     }
 
     private func rulesSummary(sourceCount: Int, matchesRuntime: Bool) -> some View {
-        self.tabControlCard {
-            HStack(spacing: T.space4) {
-                self.rulesStatChip(title: self.tr("ui.rule.stats.rules"), value: "\(sourceCount)")
+        VStack(alignment: .leading, spacing: T.space6) {
+            HStack(spacing: T.space6) {
+                self.rulesStat(title: self.tr("ui.rule.stats.rules"), value: sourceCount)
                 Button { self.appViewModel.openRuleLibrary() } label: {
-                    HStack(spacing: 0) {
-                        self.rulesStatChip(title: self.tr("ui.rule.stats.sets"), value: "\(self.appViewModel.ruleListSources.count)")
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(self.nativeInfo)
+                    HStack(spacing: T.space2) {
+                        self.rulesStat(title: self.tr("ui.rule.stats.sets"), value: self.appViewModel.ruleListSources.count)
+                        Image(systemName: "chevron.right")
+                            .font(.app(size: T.FontSize.micro, weight: .semibold)).foregroundStyle(self.nativeAccent)
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).disabled(self.appViewModel.ruleListSources.isEmpty)
                 .accessibilityLabel(self.tr("ui.rule_list.title")).help(self.tr("ui.rule_list.title"))
                 Spacer(minLength: 0)
-                self.compactTopIcon("signpost.right", label: self.tr("ui.domain_route.open")) {
-                    self.appViewModel.openDomainRouteTest()
-                }
-                self.compactTopIcon("app.badge", label: self.tr("ui.app_rule.title")) {
-                    await self.appViewModel.openApplicationRuleEditor()
-                }.disabled(!self.appViewModel.canEditApplicationRules)
-                Menu {
+                if self.proxyStore.isRuleProvidersRefreshing { ProgressView().controlSize(.mini) }
+                Button(self.tr("ui.domain_route.short")) { self.appViewModel.openDomainRouteTest() }
+                    .appBorderedButtonStyle().controlSize(.small).fixedSize()
+                    .accessibilityLabel(self.tr("ui.domain_route.open")).help(self.tr("ui.domain_route.open"))
+                Menu(self.tr("ui.action.add")) {
+                    Button(self.tr("ui.native_rule.quick")) { self.appViewModel.openQuickRuleEditor() }
                     Button(self.tr("ui.native_rule.add")) { self.appViewModel.openNativeRuleInsertion() }
                         .disabled(self.appViewModel.nativeRuleDocument == nil)
-                    Button(self.tr("ui.native_rule.quick")) { self.appViewModel.openQuickRuleEditor() }
-                } label: {
-                    Image(systemName: "plus").frame(width: T.compactRowHeight, height: T.compactRowHeight)
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .appBorderedButtonStyle().controlSize(.small).fixedSize()
                 .accessibilityLabel(self.tr("ui.quick_rule.add")).help(self.tr("ui.quick_rule.add"))
                 .disabled(!self.appViewModel.canEditQuickRules || self.runtimeNavigation)
-                self.rulesGroupToggle
-                self.compactTopIcon("arrow.down", label: self.tr("ui.diagnostics.sort_hits"),
-                                    toneOverride: self.viewModel.sortByHits ? nativeInfo : nil) {
-                    self.viewModel.sortByHits.toggle()
-                }
-                self.rulesRefreshButton
+                self.compactIconMenu(
+                    symbol: "ellipsis.circle",
+                    label: self.tr("ui.rules.options"),
+                    items: CompactMenuItem.ruleActions(
+                        model: self.appViewModel,
+                        groupByPolicy: self.groupByPolicyBinding,
+                        sortByHits: self.$viewModel.sortByHits,
+                        refresh: self.refreshRules))
             }
             if self.runtimeNavigation {
                 SheetNote(text: self.tr("ui.diagnostics.runtime_only_rules"))
             } else if !self.appViewModel.isRemoteTarget {
                 HStack(spacing: T.space6) {
                     Text(self.appViewModel.selectedConfigName).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 0)
                     SemanticTag(text: self.tr(matchesRuntime ? "ui.native_rule.active" : "ui.native_rule.file_only"),
                                 tint: matchesRuntime ? self.nativeTeal : self.nativeSecondaryLabel, monospaced: false)
+                        .fixedSize()
+                    Spacer(minLength: 0)
                 }
                 .font(.app(size: T.FontSize.caption)).foregroundStyle(.secondary)
                 if let message = self.appViewModel.nativeRuleDocumentError ?? self.appViewModel.nativeRuleSaveNotice {
@@ -171,6 +206,21 @@ struct RulesTabView: TranslatingView {
                 .font(.app(size: T.FontSize.caption))
             }
         }
+        .padding(.horizontal, T.space4)
+    }
+
+    private var groupByPolicyBinding: Binding<Bool> {
+        Binding(get: { self.viewModel.groupByPolicy }, set: {
+            self.viewModel.groupByPolicy = $0
+            self.storedGroupByPolicy = $0
+        })
+    }
+
+    private func refreshRules() {
+        let model = self.appViewModel
+        model.scheduleNativeSnapshot()
+        guard model.isRuntimeRunning else { return }
+        Task { await model.refreshProvidersAndRules(includeProxyProviders: false) }
     }
 
     private func rulesToolbar(sourceCount: Int, showsEditColumn: Bool) -> some View {
@@ -231,31 +281,26 @@ struct RulesTabView: TranslatingView {
 
     private func rulesFilterControls(sourceCount: Int) -> some View {
         VStack(alignment: .leading, spacing: T.space8) {
-            HStack(spacing: T.space4) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: T.space4) {
-                        ForEach(RulesTypeFilter.allCases) { filter in
-                            self.ruleTypeChip(filter)
-                        }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: T.space4) {
+                    ForEach(RulesTypeFilter.allCases) { filter in
+                        self.ruleTypeChip(filter)
                     }
-                    .background { PanelScrollIndicatorGuard() }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                self.fractionSummaryBadge(
-                    current: self.viewModel.output.rules.count,
-                    total: sourceCount)
+                .background { PanelScrollIndicatorGuard() }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: T.space6) {
                 self.rulesPolicyMenu
-                Spacer(minLength: 0)
                 if !self.appViewModel.isRemoteTarget && !self.runtimeNavigation {
-                    Picker(self.tr("ui.native_rule.source"), selection: self.$viewModel.customOnly) {
-                        Text(self.tr("ui.native_rule.all")).tag(false)
-                        Text(self.tr("ui.native_rule.custom_short")).tag(true)
-                    }.labelsHidden().controlSize(.small).frame(width: 92)
+                    self.rulesSourceMenu
                 }
+                Spacer(minLength: 0)
+                self.fractionSummaryBadge(
+                    current: self.viewModel.output.rules.count,
+                    total: sourceCount)
+                    .fixedSize()
             }
 
             self.filterTextField(
@@ -285,45 +330,36 @@ struct RulesTabView: TranslatingView {
             onSelect: { self.viewModel.policyFilter = $0 }))
     }
 
-    var rulesGroupToggle: some View {
-        let grouped = self.viewModel.groupByPolicy
-        return self.compactTopIcon(
-            grouped ? "rectangle.3.group.fill" : "list.bullet",
-            label: self.tr("ui.rules.group.toggle"),
-            toneOverride: grouped ? nativeInfo : nil)
-        {
-            self.viewModel.groupByPolicy.toggle()
-            self.storedGroupByPolicy = self.viewModel.groupByPolicy
-        }
-        .help(self.tr("ui.rules.group.toggle"))
+    var rulesSourceMenu: some View {
+        self.compactSelectionMenu(.init(
+            selection: self.viewModel.customOnly ? RulesSourceFilter.custom : .all,
+            options: RulesSourceFilter.allCases,
+            symbol: "star",
+            helpText: self.tr("ui.native_rule.source"),
+            optionTitle: { self.tr($0.titleKey) },
+            onSelect: { self.viewModel.customOnly = $0 == .custom }))
     }
 
     @ViewBuilder
     func rulesEmptyState(displayedRulesEmpty: Bool) -> some View {
-        if self.hasActiveFilters, !displayedRulesEmpty {
-            HStack(spacing: T.space8) {
-                Text(self.tr("ui.empty.rules.no_match"))
-                    .font(.app(size: T.FontSize.body, weight: .regular))
-                    .foregroundStyle(nativeSecondaryLabel)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button(self.tr("ui.action.reset_filters")) {
-                    self.viewModel.resetFilters()
-                    self.appViewModel.ruleNavigationIDs = []
-                }
-                .appBorderedButtonStyle()
-                .controlSize(.small)
-            }
-            .padding(.horizontal, T.space4)
-            .padding(.vertical, T.space8)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .center)
+        if displayedRulesEmpty {
+            AppEmptyState(
+                symbol: "arrow.triangle.branch",
+                title: self.tr("ui.empty.rules"),
+                message: self.tr(self.appViewModel.isRemoteTarget ? "ui.empty.hint.rules_remote" : "ui.empty.hint.rules"),
+                action: self.appViewModel.isRemoteTarget ? nil
+                    : EmptyStateAction(title: self.tr("ui.quick_rule.add"), isDisabled: !self.appViewModel.canEditQuickRules) {
+                        self.appViewModel.openQuickRuleEditor()
+                    })
         } else {
-            let key = displayedRulesEmpty ? "ui.empty.rules" : "ui.empty.rules.no_match"
-            Text(self.tr(key))
-                .font(.app(size: T.FontSize.body, weight: .regular))
-                .foregroundStyle(nativeSecondaryLabel)
-                .padding(.horizontal, T.space4)
-                .padding(.vertical, T.space8)
-                .frame(maxWidth: .infinity, minHeight: 52, alignment: .topLeading)
+            AppEmptyState(
+                symbol: "line.3.horizontal.decrease.circle",
+                title: self.tr("ui.empty.rules.no_match"),
+                action: self.hasActiveFilters
+                    ? EmptyStateAction(title: self.tr("ui.action.reset_filters"), prominent: false) {
+                        self.viewModel.resetFilters()
+                        self.appViewModel.ruleNavigationIDs = []
+                    } : nil)
         }
     }
 
@@ -398,45 +434,16 @@ struct RulesTabView: TranslatingView {
         }
     }
 
-    func rulesStatChip(title: String, value: String) -> some View {
+    func rulesStat(title: String, value: Int) -> some View {
         HStack(spacing: T.space4) {
-            Text(title.uppercased())
-                .font(.app(size: T.FontSize.caption, weight: .semibold))
-                .foregroundStyle(nativeTertiaryLabel)
-            Text(value)
+            Text(title)
+                .font(.app(size: T.FontSize.caption, weight: .medium))
+                .foregroundStyle(nativeSecondaryLabel)
+            Text("\(value)")
                 .font(.app(size: T.FontSize.body, weight: .bold))
                 .foregroundStyle(nativePrimaryLabel)
         }
-        .padding(.horizontal, T.space6)
-        .padding(.vertical, T.space2)
-    }
-
-    var rulesRefreshButton: some View {
-        self.compactTopIcon(
-            "arrow.clockwise",
-            label: self.tr("ui.rules.refresh_help"),
-            toneOverride: nativeInfo,
-            isLoading: self.proxyStore.isRuleProvidersRefreshing)
-        {
-            self.appViewModel.scheduleNativeSnapshot()
-            if self.appViewModel.isRuntimeRunning {
-                await self.appViewModel.refreshProvidersAndRules(includeProxyProviders: false)
-            }
-        }
-        .help(self.tr("ui.rules.refresh_help"))
-        .opacity(self.proxyStore.isRuleProvidersRefreshing ? 0.6 : 1)
-        .nativeContextMenu {
-            let model = self.appViewModel
-            return [
-                .action(
-                    model.tr("ui.diagnostics.update_rule_providers"),
-                    isDisabled: !model.isRuntimeRunning,
-                    symbol: "arrow.triangle.2.circlepath")
-                {
-                    Task { await model.refreshRuleProviders() }
-                },
-            ]
-        }
+        .lineLimit(1).fixedSize()
     }
 
     func rulesRow(

@@ -36,7 +36,7 @@ struct LogsTabView: TranslatingView {
                             self.viewModel.resetFilters()
                         }
                     } else {
-                        emptyCard(self.tr("ui.empty.logs"))
+                        self.runtimeEmptyCard(symbol: "doc.text", title: self.tr("ui.empty.logs"), message: self.tr("ui.empty.hint.logs"))
                     }
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {

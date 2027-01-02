@@ -31,7 +31,7 @@ MIHOLENS_TEST_PROXY_BENCHMARK=1 swift test -c release --filter proxyRefreshBench
 MIHOLENS_TEST_MIHOMO=/absolute/path/to/mihomo swift test --filter isolatedAutomaticSelectionAndChecklist
 ```
 
-刷新基准使用 16 个选择组与 GLOBAL，按提供者缓存和内联两种模型分别测量。每组预热 5 次，再取 50 次主线程合并数据的 P50 和 P95，不计网络与绘制。真实核心用临时目录、回环控制器、临时代理端口和拒绝规则，不依赖外网。
+刷新基准使用 16 个选择组与 GLOBAL，按提供商缓存和内联两种模型分别测量。每组预热 5 次，再取 50 次主线程合并数据的 P50 和 P95，不计网络与绘制。真实核心用临时目录、回环控制器、临时代理端口和拒绝规则，不依赖外网。
 
 流量统计首次打开旧库时在事务内迁移聚合表，将策略加入主键，旧记录保留为未知策略。旧版客户端使用不同的写入语句。回退测试请使用独立数据目录或先保留完整的旧库备份。测试使用临时 SQLite 文件。
 
@@ -57,7 +57,7 @@ MIHOLENS_TEST_RENDER_DIR=/tmp/miholens-preview swift test --filter renderEditorF
 
 浏览器真实读取需使用打包的 App 手工验证自动化授权，包括允许、拒绝、无标签页及非 HTTP(S) 页面。测试不替用户批准系统权限。
 
-## 策略组图标验证
+## 代理组图标验证
 
 `swift test --filter ProxyGroupIcon` 覆盖 SVG 的透明度、比例、颜色与本地渐变引用，以及下载校验、请求合并、磁盘缓存和失败后恢复。
 
@@ -125,7 +125,7 @@ MIHOLENS_TEST_RENDER_DIR=/tmp/miholens-provider-preview swift test --filter Prox
 
 `NativePanelPresentationTests` 覆盖流量曲线的边界与最近 60 个样本、延迟语义阈值、中英文本键和格式参数、短屏幕面板定位，以及节点菜单外部尺寸包含内边距的回归。
 
-`NativePanelVisualTests` 使用临时配置、独立 UserDefaults 和假核心，不启动核心。控制器固定为 `127.0.0.1:1`，状态栏设为纯图标，预览窗口不展示到屏幕；不会发现或控制用户正在使用的核心。预览包括五个页面、空状态、长策略组和节点名称、360pt 短面板、滚动后的置顶筛选区、端口与维护设置，以及六类编辑 / 诊断弹窗和提供商的各项操作。每个场景都导出中文、英文及浅色、深色 PNG。
+`NativePanelVisualTests` 使用临时配置、独立 UserDefaults 和假核心，不启动核心。控制器固定为 `127.0.0.1:1`，状态栏设为纯图标，预览窗口不展示到屏幕；不会发现或控制用户正在使用的核心。预览包括五个页面、空状态、长代理组和节点名称、360pt 短面板、滚动后的置顶筛选区、端口与维护设置，以及六类编辑 / 诊断弹窗和提供商的各项操作。每个场景都导出中文、英文及浅色、深色 PNG。
 
 ```sh
 swift test --filter NativePanelPresentationTests

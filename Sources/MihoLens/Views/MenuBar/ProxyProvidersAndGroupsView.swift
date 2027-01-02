@@ -23,6 +23,43 @@ extension CompactMenuItem {
     }
 }
 
+extension CompactMenuItem {
+    /// Everything about the group list except the latency test, with view options shown as checked items.
+    @MainActor
+    static func proxyGroupActions(
+        model: AppViewModel,
+        sortByLatency: Binding<Bool>,
+        showHistory: Binding<Bool>,
+        hideHidden: Binding<Bool>) -> [Self]
+    {
+        var items: [Self] = [
+            .action(model.tr("ui.groups.check_ip_quality"), symbol: "stethoscope") {
+                model.networkCheckContext = .ipQuality(nil)
+            },
+            .separator,
+            .toggle(model.tr("ui.action.sort_nodes_by_latency"), isOn: sortByLatency.wrappedValue) { sortByLatency.wrappedValue = $0 },
+            .toggle(model.tr("ui.action.show_latency_history"), isOn: showHistory.wrappedValue) { showHistory.wrappedValue = $0 },
+            .toggle(model.tr("ui.action.show_hidden_proxy_groups"), isOn: !hideHidden.wrappedValue) { hideHidden.wrappedValue = !$0 },
+            .toggle(model.tr("ui.groups.fold"), isOn: model.foldTimeoutNodes) { model.foldTimeoutNodes = $0 },
+            .separator,
+            .proxyGroupDisplayOrder(model: model),
+        ]
+        guard model.canManageProxyProviders, let document = model.nativeProxyProviderDocument else { return items }
+
+        let editDisabled = !model.canStartProxyProviderEdit
+        items.append(.action(model.tr("ui.groups.create"), isDisabled: editDisabled, symbol: "plus") {
+            model.openNewGroupEditor()
+        })
+        items.append(.submenu(
+            model.tr("ui.groups.edit"),
+            isDisabled: editDisabled || document.groups.isEmpty,
+            items: document.groups.map { group in
+                .action(group.name) { model.openGroupEditor(group.name) }
+            }))
+        return items
+    }
+}
+
 extension ProxyTabView {
     var proxyProvidersSection: some View {
         let document = appViewModel.nativeProxyProviderDocument
@@ -69,7 +106,14 @@ extension ProxyTabView {
                 SheetNote(text: message).padding(.horizontal, T.space4)
             }
             if providers.isEmpty && !isProxyProvidersCollapsed {
-                SheetNote(text: tr("ui.empty.proxy_providers")).padding(.vertical, T.space8)
+                AppEmptyState(
+                    symbol: "externaldrive.badge.plus",
+                    title: tr("ui.empty.proxy_providers"),
+                    message: tr("ui.empty.hint.proxy_providers"),
+                    action: appViewModel.canManageProxyProviders
+                        ? EmptyStateAction(title: tr("ui.proxy_provider.add"), isDisabled: !appViewModel.canStartProxyProviderEdit) {
+                            appViewModel.openProxyProviderEditor(.add)
+                        } : nil)
             } else if !isProxyProvidersCollapsed {
                 VStack(spacing: T.space2) {
                     ForEach(providers, id: \.self) { name in
@@ -101,7 +145,7 @@ extension ProxyTabView {
         let rowHorizontalPadding = T.space4
         let isUpdating = proxyStore.providerUpdating.contains(name)
         let hovered = hoveredProviderName == name
-        let updateTimeWidth: CGFloat = 44
+        let updateTimeWidth: CGFloat = 48
 
         let hasSubscription = detail?.subscriptionInfo != nil
         let status: String? = if entry?.enabled == false { tr("ui.proxy_provider.disabled") }
@@ -292,37 +336,6 @@ extension ProxyTabView {
             action: action)
     }
 
-    var proxyGroupMenuItems: [CompactMenuItem] {
-        var items: [CompactMenuItem] = [
-            .toggle(tr("ui.groups.fold"), isOn: appViewModel.foldTimeoutNodes) { isOn in
-                appViewModel.foldTimeoutNodes = isOn
-            },
-            .proxyGroupDisplayOrder(model: self.appViewModel),
-        ]
-
-        guard appViewModel.canManageProxyProviders,
-              let document = appViewModel.nativeProxyProviderDocument
-        else {
-            return items
-        }
-
-        items.append(.action(
-            tr("ui.groups.create"),
-            isDisabled: !appViewModel.canStartProxyProviderEdit)
-        {
-            appViewModel.openNewGroupEditor()
-        })
-        items.append(.submenu(
-            tr("ui.groups.edit"),
-            isDisabled: !appViewModel.canStartProxyProviderEdit || document.groups.isEmpty,
-            items: document.groups.map { group in
-                .action(group.name) {
-                    appViewModel.openGroupEditor(group.name)
-                }
-            }))
-        return items
-    }
-
     var proxyGroupsSection: some View {
         let groups = rootViewModel.sections.groups
 
@@ -333,82 +346,35 @@ extension ProxyTabView {
                 count: "\(groups.count)")
             {
                 HStack(spacing: T.space2) {
-                    self.compactIconMenu(
-                        symbol: "ellipsis.circle",
-                        label: tr("ui.groups.options"),
-                        tint: nativeInfo.opacity(T.Opacity.solid),
-                        size: T.compactRowHeight,
-                        fontSize: T.FontSize.callout,
-                        items: self.proxyGroupMenuItems)
-                    self.compactTopIcon(
-                        sortGroupNodesByLatency ? "timer" : "list.number",
-                        label: tr(
-                            sortGroupNodesByLatency
-                                ? "ui.action.sort_nodes_default"
-                                : "ui.action.sort_nodes_by_latency"),
-                        toneOverride: nativeTeal)
-                    {
-                        sortGroupNodesByLatency.toggle()
-                    }
-                    .help(
-                        tr(
-                            sortGroupNodesByLatency
-                                ? "ui.action.sort_nodes_default"
-                                : "ui.action.sort_nodes_by_latency"))
-
-                    self.compactTopIcon(
-                        showLatencyHistory ? "chart.bar.xaxis" : "chart.bar",
-                        label: tr(
-                            showLatencyHistory
-                                ? "ui.action.hide_latency_history"
-                                : "ui.action.show_latency_history"),
-                        toneOverride: nativeTeal)
-                    {
-                        showLatencyHistory.toggle()
-                    }
-                    .help(
-                        tr(
-                            showLatencyHistory
-                                ? "ui.action.hide_latency_history"
-                                : "ui.action.show_latency_history"))
-
-                    self.compactTopIcon(
-                        hideHiddenProxyGroups ? "eye.slash" : "eye",
-                        label: tr(
-                            hideHiddenProxyGroups
-                                ? "ui.action.show_hidden_proxy_groups"
-                                : "ui.action.hide_hidden_proxy_groups"),
-                        toneOverride: nativeIndigo)
-                    {
-                        hideHiddenProxyGroups.toggle()
-                    }
-                    .help(
-                        tr(
-                            hideHiddenProxyGroups
-                                ? "ui.action.show_hidden_proxy_groups"
-                                : "ui.action.hide_hidden_proxy_groups"))
-
-                    self.compactTopIcon(
-                        "stethoscope",
-                        label: tr("ui.ip_quality.title"),
-                        toneOverride: nativeInfo)
-                    {
-                        appViewModel.networkCheckContext = .ipQuality(nil)
-                    }
-
                     self.compactTopIcon(
                         "gauge",
-                        label: tr("ui.action.test_latency"),
+                        label: tr("ui.groups.test_all"),
                         toneOverride: nativeTeal)
                     {
                         await appViewModel.refreshAllGroupLatencies(includeHiddenGroups: !hideHiddenProxyGroups)
                     }
-                    .help(tr("ui.action.test_latency"))
+                    self.compactIconMenu(
+                        symbol: "ellipsis.circle",
+                        label: tr("ui.groups.options"),
+                        items: CompactMenuItem.proxyGroupActions(
+                            model: appViewModel,
+                            sortByLatency: $sortGroupNodesByLatency,
+                            showHistory: $showLatencyHistory,
+                            hideHidden: $hideHiddenProxyGroups))
                 }
             }
 
             if groups.isEmpty && rootViewModel.sections.global == nil {
-                SheetNote(text: tr("ui.empty.proxy_groups")).padding(.vertical, T.space8)
+                // The status card above already offers the start button while the core is stopped.
+                AppEmptyState(
+                    symbol: "point.3.connected.trianglepath.dotted",
+                    title: tr("ui.empty.proxy_groups"),
+                    message: tr(appViewModel.isRuntimeRunning ? "ui.empty.hint.proxy_groups" : "ui.empty.hint.proxy_groups_stopped"),
+                    action: appViewModel.isRuntimeRunning && appViewModel.canManageProxyProviders
+                        ? EmptyStateAction(title: tr("ui.groups.create"), prominent: false,
+                                           isDisabled: !appViewModel.canStartProxyProviderEdit) {
+                            appViewModel.openNewGroupEditor()
+                        } : nil)
             } else {
                 VStack(spacing: T.space2) {
                     ForEach(groups, id: \.name) { group in
@@ -696,6 +662,7 @@ struct ProxyGroupPopoverBody<Header: View, Row: View>: View {
                                   embedsScrollView: true, selectedNode: self.selectedNode, row: self.row)
             }
         }
+        .nodeNameTipOverlay()
     }
 
     private func text(_ key: String) -> String { L10n.t(key, language: self.language) }
@@ -706,7 +673,7 @@ struct ProxyGroupPopoverBody<Header: View, Row: View>: View {
                 ForEach(self.disabledNodes.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }), id: \.self) { node in
                     HStack(spacing: T.space6) {
                         Image(systemName: "nosign").foregroundStyle(self.nativeSecondaryLabel).accessibilityHidden(true)
-                        Text(verbatim: node).lineLimit(1).truncationMode(.middle).help(node)
+                        Text(verbatim: node).lineLimit(1).truncationMode(.tail).help(node)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if let onReenable {
                             Button(self.text("ui.nodes.eligibility.enable_short")) { onReenable(node) }
@@ -893,8 +860,6 @@ struct ProxyGroupPopoverNodeItem: View {
 
     var body: some View {
         if let resolvedSelectionText {
-            let chain = self.selectionChainHelpText ?? "\(self.title) → \(resolvedSelectionText)"
-            let details = [self.typeText, self.delayText].compactMap { $0 }.joined(separator: " · ")
             self.row(height: 46) {
                 self.selectionControl {
                     VStack(alignment: .leading, spacing: T.space2) {
@@ -903,13 +868,13 @@ struct ProxyGroupPopoverNodeItem: View {
                             self.nodeTitle
                             self.hiddenBadge
                             self.dialerTag
-                            if let typeText { SemanticTag(text: typeText, tint: self.nativeTeal).fixedSize() }
+                            if let typeText { SemanticTag(text: typeText, tint: self.nativeTeal) }
                             Spacer(minLength: 0)
                         }
                         Text(verbatim: "↳ \(resolvedSelectionText)")
                             .font(.app(size: T.FontSize.caption, weight: .regular))
                             .foregroundStyle(self.selected ? self.nativeAccent : self.nativeSecondaryLabel)
-                            .lineLimit(1).truncationMode(.middle)
+                            .lineLimit(1).truncationMode(.tail)
                             .padding(.leading, Self.indicatorWidth + T.space6)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -917,7 +882,6 @@ struct ProxyGroupPopoverNodeItem: View {
                 .accessibilityLabel(self.title)
                 .accessibilityValue(L10n.t("ui.groups.selection_and_latency", language: self.language, resolvedSelectionText, self.delayText))
             }
-            .help(chain + "\n" + details)
         } else {
             self.row(height: 40) {
                 self.selectionControl {
@@ -940,16 +904,20 @@ struct ProxyGroupPopoverNodeItem: View {
             Button(action: action, label: label)
                 .buttonStyle(.plain).focused(self.$isFocused)
         } else {
-            label().accessibilityElement(children: .combine)
+            label().accessibilityElement(children: .combine).focusable().focused(self.$isFocused)
         }
     }
 
     @ViewBuilder private var dialerTag: some View {
         if let dialer = self.dialerProxy.trimmedNonEmpty {
             let label = L10n.t("ui.nodes.dialer_proxy", language: self.language, dialer)
-            HStack(spacing: T.space2) {
-                Image(systemName: "link").accessibilityHidden(true)
-                Text(verbatim: dialer).lineLimit(1).truncationMode(.middle)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: T.space2) {
+                    Image(systemName: "link").accessibilityHidden(true)
+                    Text(verbatim: dialer).lineLimit(1).truncationMode(.middle)
+                }
+                .frame(minWidth: 42, maxWidth: 66)
+                Image(systemName: "link")
             }
             .font(.app(size: T.FontSize.micro, weight: .medium)).foregroundStyle(self.nativeIndigo)
             .padding(.horizontal, T.space4).padding(.vertical, T.space1)
@@ -974,9 +942,17 @@ struct ProxyGroupPopoverNodeItem: View {
     }
 
     private var nodeTitle: some View {
-        Text(self.title)
+        Text(verbatim: self.title)
             .font(.app(size: T.FontSize.callout, weight: self.selected ? .semibold : .regular))
-            .foregroundStyle(self.nativePrimaryLabel).lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(self.nativePrimaryLabel).lineLimit(1).truncationMode(.tail)
+            .frame(minWidth: 35, alignment: .leading)
+    }
+
+    var fullNameTip: String {
+        guard let resolvedSelectionText else { return self.title }
+        let chain = self.selectionChainHelpText ?? "\(self.title) → \(resolvedSelectionText)"
+        let details = [self.typeText, self.delayText].compactMap { $0 }.joined(separator: " · ")
+        return chain + "\n" + details
     }
 
     private func row(height: CGFloat, @ViewBuilder selection: () -> some View) -> some View {
@@ -1019,6 +995,7 @@ struct ProxyGroupPopoverNodeItem: View {
                 ? self.nativeAccent.opacity(self.selected ? 0.10 : 0.08)
                 : self.isHovered ? Color.primary.opacity(0.04) : .clear),
             in: RoundedRectangle(cornerRadius: T.cornerRadius, style: .continuous))
+        .nodeNameTip(revealed ? self.fullNameTip : nil, hovered: self.isHovered)
         .onHover { hovering in
             self.isHovered = hovering
             self.onRowHoverChanged?(hovering)

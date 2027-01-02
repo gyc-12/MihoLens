@@ -54,8 +54,14 @@ struct ConnectionsTabView: TranslatingView {
                             self.viewModel.resetFilters()
                             self.storedTransportFilterRawValue = ConnectionsTransportFilter.all.rawValue
                         }
+                    } else if self.sourceCount > 0 {
+                        // Rows are filtered off the main actor; do not claim the list is empty meanwhile.
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 64).appSectionCard()
+                    } else if self.viewModel.section == .closed {
+                        self.emptyCard(self.tr("ui.connections.empty_history"), symbol: "clock.arrow.circlepath")
                     } else {
-                        emptyCard(self.tr(self.viewModel.section == .closed ? "ui.connections.empty_history" : "ui.empty.connections"))
+                        self.runtimeEmptyCard(symbol: "link", title: self.tr("ui.empty.connections"),
+                                              message: self.tr("ui.empty.hint.connections"))
                     }
                 } else {
                     LazyVStack(spacing: 0) {

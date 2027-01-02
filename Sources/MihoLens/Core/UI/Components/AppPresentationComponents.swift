@@ -164,7 +164,7 @@ struct QuickToggleTile<Icon: View, Accessory: View>: View {
                     .font(.app(size: T.FontSize.caption, weight: .medium))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             Toggle(self.title, isOn: self.isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -176,7 +176,7 @@ struct QuickToggleTile<Icon: View, Accessory: View>: View {
                 .fixedSize()
         }
         .padding(.horizontal, T.space8)
-        .padding(.vertical, 7)
+        .padding(.vertical, T.space6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             ZStack {
@@ -205,6 +205,51 @@ struct QuickToggleTile<Icon: View, Accessory: View>: View {
 
     private var onBorderOpacity: CGFloat {
         self.colorScheme == .dark ? 0.34 : 0.25
+    }
+}
+
+struct EmptyStateAction {
+    let title: String
+    var prominent = true
+    var isDisabled = false
+    let handler: @MainActor () -> Void
+}
+
+struct AppEmptyState: View {
+    let symbol: String
+    let title: String
+    var message: String?
+    var action: EmptyStateAction?
+
+    var body: some View {
+        VStack(spacing: T.space8) {
+            Image(systemName: self.symbol)
+                .font(.app(size: 20, weight: .regular))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(spacing: T.space4) {
+                Text(self.title)
+                    .font(.app(size: T.FontSize.callout, weight: .semibold))
+                    .foregroundStyle(self.nativePrimaryLabel)
+                if let message {
+                    Text(message)
+                        .font(.app(size: T.FontSize.caption))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            if let action {
+                Button(action.title, action: action.handler)
+                    .appBorderedButtonStyle(prominent: action.prominent)
+                    .controlSize(.small)
+                    .disabled(action.isDisabled)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, T.space12)
+        .padding(.vertical, T.space12)
     }
 }
 

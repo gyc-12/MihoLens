@@ -256,6 +256,29 @@ extension MenuBarRootView {
 }
 
 extension TranslatingView {
+    /// Empty runtime data: explain what is missing and offer the one step that fixes it.
+    func runtimeEmptyCard(symbol: String, title: String, message: String) -> some View {
+        let model = self.appViewModel
+        var detail = message
+        var action: EmptyStateAction?
+        if !model.isRuntimeRunning {
+            if model.isRemoteTarget {
+                detail = self.tr("ui.proxy.status.remote_unreachable")
+            } else if model.configService.selectedConfig == nil {
+                detail = self.tr("ui.empty.hint.no_config")
+                action = EmptyStateAction(title: self.tr("ui.quick.import_local_config")) {
+                    Task { await model.importLocalConfigFile() }
+                }
+            } else {
+                detail = self.tr("ui.empty.hint.core_stopped")
+                action = EmptyStateAction(title: self.tr("app.primary.start"), isDisabled: model.isCoreActionProcessing) {
+                    Task { await model.startCore(trigger: .manual) }
+                }
+            }
+        }
+        return AppEmptyState(symbol: symbol, title: title, message: detail, action: action).appSectionCard()
+    }
+
     var statusColor: Color {
         switch appViewModel.runtimeVisualStatus {
         case .runningHealthy: self.nativePositive.opacity(T.Opacity.solid)
@@ -382,17 +405,17 @@ extension View {
                 if let count {
                     Text("\(count)")
                         .font(.app(size: T.FontSize.caption, weight: selected ? .bold : .medium))
-                        .foregroundStyle(selected ? self.nativeInfo.opacity(0.8) : self.nativeSecondaryLabel)
+                        .foregroundStyle(selected ? self.nativeAccent.opacity(0.8) : self.nativeSecondaryLabel)
                 }
             }
-            .foregroundStyle(selected ? self.nativeInfo : self.nativeSecondaryLabel)
+            .foregroundStyle(selected ? self.nativeAccent : self.nativeSecondaryLabel)
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, T.space6)
             .padding(.vertical, T.space4)
             .background {
                 if selected {
-                    Capsule(style: .continuous).fill(self.nativeInfo.opacity(0.12))
+                    Capsule(style: .continuous).fill(self.nativeAccent.opacity(0.12))
                 } else {
                     self.nativeBadgeCapsule()
                 }
@@ -489,30 +512,18 @@ extension View {
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: T.cornerRadius))
     }
 
-    func emptyCard(_ text: String) -> some View {
-        Text(text)
-            .font(.app(size: T.FontSize.body, weight: .regular))
-            .foregroundStyle(self.nativeSecondaryLabel)
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .appSectionCard(padding: T.space12)
+    func emptyCard(_ text: String, symbol: String = "tray") -> some View {
+        AppEmptyState(symbol: symbol, title: text).appSectionCard()
     }
 
     func emptyFilterCard(
         _ text: String,
         resetTitle: String,
-        onReset: @escaping () -> Void) -> some View
+        onReset: @escaping @MainActor () -> Void) -> some View
     {
-        HStack(spacing: T.space8) {
-            Text(text)
-                .font(.app(size: T.FontSize.body, weight: .regular))
-                .foregroundStyle(self.nativeSecondaryLabel)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(resetTitle, action: onReset)
-                .appBorderedButtonStyle()
-                .controlSize(.small)
-        }
-        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-        .appSectionCard(padding: T.space12)
+        AppEmptyState(symbol: "line.3.horizontal.decrease.circle", title: text,
+                      action: EmptyStateAction(title: resetTitle, prominent: false, handler: onReset))
+            .appSectionCard()
     }
 
     func fractionSummaryBadge(current: Int, total: Int) -> some View {

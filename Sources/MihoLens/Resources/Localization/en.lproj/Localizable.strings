@@ -23,11 +23,8 @@
 "ui.action.quit" = "Quit";
 "ui.action.test_latency" = "Test Latency";
 "ui.action.show_hidden_proxy_groups" = "Show hidden proxy groups";
-"ui.action.hide_hidden_proxy_groups" = "Hide hidden proxy groups";
 "ui.action.sort_nodes_by_latency" = "Sort Nodes by Latency";
-"ui.action.sort_nodes_default" = "Default Node Order";
 "ui.action.show_latency_history" = "Show Last 4 Latencies";
-"ui.action.hide_latency_history" = "Show Latest Latency Only";
 "ui.action.refresh" = "Refresh";
 "ui.action.expand" = "Expand";
 "ui.action.collapse" = "Collapse";
@@ -617,7 +614,7 @@
 "ui.native_rule.active" = "Matches core";
 "ui.native_rule.file_only" = "Config file · not applied";
 "ui.native_rule.source" = "Rule source";
-"ui.native_rule.all" = "All";
+"ui.native_rule.all" = "All Sources";
 "ui.native_rule.save_file" = "Save to File";
 "ui.native_rule.error.raw" = "Enter one native rule without line breaks or control characters.";
 
@@ -663,7 +660,7 @@
 "ui.diagnostics.test_url" = "Test URL";
 "ui.diagnostics.history" = "Measurement history";
 "ui.diagnostics.select_node" = "Select this node";
-"ui.diagnostics.sort_hits" = "Sort by hits / restore source order";
+"ui.diagnostics.sort_hits" = "Sort by Hits";
 "ui.diagnostics.hits_column" = "Hits";
 "ui.diagnostics.provider_entries" = "%d provider entries";
 "ui.diagnostics.hit_count" = "Hits: %@";
@@ -875,7 +872,6 @@
 "ui.empty.nodes.no_match" = "No matching nodes";
 "ui.empty.connections.no_match" = "No connections match the current filters";
 "ui.empty.logs.no_match" = "No logs match the current filters";
-"ui.rules.refresh_help" = "Refresh rules (Right-click to update all rule providers)";
 "ui.diagnostics.nodes_list" = "Nodes";
 "ui.traffic.open_connections" = "%d connections (Click to view)";
 "ui.connections.limit_hint" = "Showing up to 120 of %d active connections";
@@ -1414,3 +1410,22 @@
 "ui.batch_ip_quality.batch_time" = "Batch started %@";
 "ui.ip_quality.report.payload_snapshot_note" = "This is the redacted payload snapshot actually sent when the report was generated.";
 "ui.ip_quality.report.payload_rebuilt_note" = "No redacted snapshot was kept (unredacted payloads are never stored); this preview is rebuilt from current data.";
+
+// Simplified toolbars and guided empty states
+"ui.action.more" = "More";
+"ui.action.add" = "Add";
+"ui.action.quit_app" = "Quit MihoLens";
+"ui.groups.test_all" = "Test All Group Latencies";
+"ui.groups.check_ip_quality" = "Check IP Quality…";
+"ui.domain_route.short" = "Test Domain";
+"ui.rules.options" = "Rule Options";
+"ui.rules.refresh" = "Refresh Rules";
+"ui.empty.hint.no_config" = "Import a configuration, then start the core.";
+"ui.empty.hint.core_stopped" = "The core is not running. Start it to see live data.";
+"ui.empty.hint.proxy_providers" = "Add a subscription to load its nodes here.";
+"ui.empty.hint.proxy_groups" = "This configuration has no proxy groups to show.";
+"ui.empty.hint.proxy_groups_stopped" = "Groups from your configuration appear here once the core is running.";
+"ui.empty.hint.rules" = "Add a rule to choose the policy for a website or app.";
+"ui.empty.hint.rules_remote" = "The remote core returned no rules.";
+"ui.empty.hint.connections" = "Connections appear here when apps use the network.";
+"ui.empty.hint.logs" = "New log entries appear here automatically.";

@@ -47,8 +47,8 @@ enum MenuBarLayoutTokens {
 
     enum FontSize {
         static let statusBar: CGFloat = 10
-        static let micro: CGFloat = 9
-        static let caption: CGFloat = 10
+        static let micro: CGFloat = 10
+        static let caption: CGFloat = 11
         static let subheadline: CGFloat = 11
         static let callout: CGFloat = 12
         static let body: CGFloat = 13

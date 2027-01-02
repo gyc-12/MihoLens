@@ -272,11 +272,14 @@ struct NativeGroupEditorView: TranslatingView {
             HStack {
                 if !isCreating {
                     Button(tr("ui.groups.delete"), role: .destructive) { confirmDelete = true }
+                        .appBorderedButtonStyle()
                 }
                 Spacer()
                 if saving { ProgressView().controlSize(.small) }
                 Button(tr("ui.action.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    .appBorderedButtonStyle()
                 Button(tr("ui.proxy_provider.save")) { saveDraft() }.keyboardShortcut(.defaultAction)
+                    .appBorderedButtonStyle(prominent: true)
                     .disabled(!hasChanges || preview.invalidMessage != nil)
             }.disabled(saving)
         }

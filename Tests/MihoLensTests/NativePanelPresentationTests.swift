@@ -348,13 +348,84 @@ struct NativePanelPresentationTests {
     }
 
     @MainActor
-    @Test func nodeMenuRowsFitSurfaceAtSingleAndDoubleLineHeights() throws {
+    @Test func headerMenuKeepsLowFrequencyActionsAndGuards() throws {
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        model.uiLanguage = .en
+        func item(_ title: String, switching: Bool = false) throws -> NSMenuItem {
+            let menu = CompactMenu(items: CompactMenuItem.panelActions(model: model, isSwitchingMachine: switching))
+            return try #require(menu.menu.items.first { $0.title == title })
+        }
+        #expect(try item("Restart Core").isEnabled == model.isRuntimeRunning)
+        #expect(try item("Quit MihoLens").isEnabled)
+        #expect(try item("Open WebUI").isEnabled)
+        #expect(try !item("Open WebUI", switching: true).isEnabled)
+
+        let machine = RemoteMachine(name: "HomeNAS", host: "127.0.0.2")
+        model.remoteMachineStore.addMachine(machine)
+        model.remoteMachineStore.selectTarget(.remote(machine))
+        try #require(model.isRemoteTarget)
+        #expect(try !item("Restart Core").isEnabled)
+        #expect(try item("Quit MihoLens").isEnabled)
+    }
+
+    @MainActor
+    @Test func listMenusShowAndToggleViewOptions() throws {
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        model.uiLanguage = .en
+        var values = ["sort": false, "history": true, "hide": true, "group": false, "hits": true]
+        func binding(_ key: String) -> Binding<Bool> {
+            Binding(get: { values[key]! }, set: { values[key] = $0 })
+        }
+        func perform(_ title: String, in items: [CompactMenuItem], expecting state: NSControl.StateValue) throws {
+            let menu = CompactMenu(items: items)
+            let index = try #require(menu.menu.items.firstIndex { $0.title == title })
+            #expect(menu.menu.items[index].state == state)
+            menu.performAction(at: index)
+        }
+        func groupItems() -> [CompactMenuItem] {
+            CompactMenuItem.proxyGroupActions(model: model, sortByLatency: binding("sort"),
+                                              showHistory: binding("history"), hideHidden: binding("hide"))
+        }
+        try perform("Sort Nodes by Latency", in: groupItems(), expecting: .off)
+        try perform("Show Last 4 Latencies", in: groupItems(), expecting: .on)
+        try perform("Show hidden proxy groups", in: groupItems(), expecting: .off)
+        #expect(values["sort"] == true && values["history"] == false && values["hide"] == false)
+        try perform("Check IP Quality…", in: groupItems(), expecting: .off)
+        #expect(model.networkCheckContext != nil)
+
+        var refreshed = 0
+        func ruleItems() -> [CompactMenuItem] {
+            CompactMenuItem.ruleActions(model: model, groupByPolicy: binding("group"), sortByHits: binding("hits")) { refreshed += 1 }
+        }
+        try perform("Group by policy", in: ruleItems(), expecting: .off)
+        try perform("Sort by Hits", in: ruleItems(), expecting: .on)
+        try perform("Refresh Rules", in: ruleItems(), expecting: .off)
+        #expect(values["group"] == true && values["hits"] == false && refreshed == 1)
+    }
+
+    @Test func nodeNameTipFitsPanelEdges() {
+        let panel = CGSize(width: 232, height: 380)
+        let tip = CGSize(width: 227, height: 54)
+        let top = NodeNameTipLayout(row: CGRect(x: 0, y: 50, width: 232, height: 40))
+        let bottom = NodeNameTipLayout(row: CGRect(x: 0, y: 340, width: 232, height: 40))
+        #expect(top.origin(for: tip, in: panel) == CGPoint(x: 5, y: 92))
+        #expect(bottom.origin(for: tip, in: panel) == CGPoint(x: 5, y: 284))
+    }
+
+    @MainActor
+    @Test(arguments: [CGFloat(248), CGFloat(320)])
+    func nodeMenuRowsFitSurfaceAtSingleAndDoubleLineHeights(width: CGFloat) throws {
         let longSelection = String(repeating: "香港-IEPL-高速-01 › ", count: 8) + "DIRECT"
+        let longName = "pq-🇸🇬AWS 新加坡 02｜移动联通推荐"
         var frames: [String: CGRect] = [:]
-        let surface = AttachedPopoverSurface(width: 320, maxHeight: 260) {
-            ForEach(["DIRECT", "PROXY"], id: \.self) { name in
+        let surface = AttachedPopoverSurface(width: width, maxHeight: 260) {
+            ForEach(["DIRECT", longName, "PROXY"], id: \.self) { name in
                 let nested = name == "PROXY"
-                ProxyGroupPopoverNodeItem(title: name, typeText: nested ? "Selector" : "Direct",
+                ProxyGroupPopoverNodeItem(title: name, typeText: nested ? "Selector" : "Hysteria2",
                                           resolvedSelectionText: nested ? longSelection : nil, delayText: "42 ms",
                                           delaySamples: [42], latestSample: nil, language: .en, isTesting: nested,
                                           selected: nested, testLatencyLabel: "Test Latency", onTestLatency: {}, action: {})
@@ -364,13 +435,20 @@ struct NativePanelPresentationTests {
         let host = NSHostingView(rootView: surface)
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         host.layoutSubtreeIfNeeded()
-        #expect(abs(host.fittingSize.width - 320) < 0.5)
-        let leaf = try #require(frames["DIRECT"])
-        let nested = try #require(frames["PROXY"])
-        #expect(abs(leaf.height - 40) < 0.5 && abs(nested.height - 46) < 0.5)
-        for frame in [leaf, nested] {
-            #expect(abs(frame.minX - 8) < 0.5 && abs(frame.maxX - 312) < 0.5)
+        #expect(abs(host.fittingSize.width - width) < 0.5)
+        for name in ["DIRECT", longName, "PROXY"] {
+            let frame = try #require(frames[name])
+            #expect(abs(frame.height - (name == "PROXY" ? 46 : 40)) < 0.5)
+            #expect(abs(frame.minX - 8) < 0.5 && abs(frame.maxX - (width - 8)) < 0.5)
         }
+        var item = ProxyGroupPopoverNodeItem(title: longName, typeText: "Vless", delayText: "42 ms",
+                                              delaySamples: [], latestSample: nil, language: .en, isTesting: false,
+                                              selected: false, testLatencyLabel: "Test", onTestLatency: {}, action: nil)
+        #expect(item.fullNameTip == longName)
+        item.resolvedSelectionText = "DIRECT"
+        #expect(item.fullNameTip == longName + " → DIRECT\nVless · 42 ms")
+        item.selectionChainHelpText = "Parent → " + longName + " → DIRECT"
+        #expect(item.fullNameTip == "Parent → " + longName + " → DIRECT\nVless · 42 ms")
     }
 
     @MainActor

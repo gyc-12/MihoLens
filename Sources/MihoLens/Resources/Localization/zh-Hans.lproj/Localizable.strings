@@ -22,12 +22,9 @@
 "ui.action.restart_app" = "重启应用…";
 "ui.action.quit" = "退出";
 "ui.action.test_latency" = "延迟测试";
-"ui.action.show_hidden_proxy_groups" = "显示 hidden 代理组";
-"ui.action.hide_hidden_proxy_groups" = "隐藏 hidden 代理组";
+"ui.action.show_hidden_proxy_groups" = "显示隐藏的代理组";
 "ui.action.sort_nodes_by_latency" = "节点按延迟排序";
-"ui.action.sort_nodes_default" = "节点默认排序";
 "ui.action.show_latency_history" = "显示最近 4 次延迟";
-"ui.action.hide_latency_history" = "只显示最新延迟";
 "ui.action.refresh" = "刷新";
 "ui.action.expand" = "展开";
 "ui.action.collapse" = "折叠";
@@ -94,7 +91,7 @@
 "ui.settings.sniffer" = "域名嗅探";
 "ui.settings.backup_hint" = "恢复会覆盖本机配置目录中的对应文件。";
 "ui.settings.backup_remote" = "请切回本机后同步本机配置文件。";
-"ui.settings.test_url_hint" = "策略组未指定测速链接时，面板使用此链接。";
+"ui.settings.test_url_hint" = "代理组未指定测速链接时，面板使用此链接。";
 
 "ui.quick.switch_config" = "切换配置";
 "ui.quick.system_proxy" = "系统代理";
@@ -133,7 +130,7 @@
 "ui.banner.mode.title" = "运行模式";
 "ui.system_proxy.remote_target_warning" = "系统代理当前指向远程内核，请确认远程地址可达。";
 
-"ui.section.proxy_providers" = "代理提供者";
+"ui.section.proxy_providers" = "代理提供商";
 "ui.section.proxy_groups" = "代理组";
 "ui.section.proxy_ports" = "代理端口";
 "ui.section.system_proxy_exceptions" = "代理绕过";
@@ -157,7 +154,7 @@
 "ui.rules.group.on" = "分组";
 "ui.rules.group.off" = "列表";
 
-"ui.empty.proxy_providers" = "暂无代理提供者";
+"ui.empty.proxy_providers" = "暂无代理提供商";
 "ui.empty.proxy_groups" = "暂无代理组";
 "ui.empty.rules" = "暂无规则数据";
 "ui.empty.rules.no_match" = "无匹配规则";
@@ -440,10 +437,10 @@
 "log.proxy_export.copied" = "已复制代理导出命令";
 "log.logs.copied_all" = "已复制全部日志（%d 条）";
 "log.config.changed_restart" = "配置已变更，正在重启内核";
-"log.providers.fetch_proxy_failed" = "Providers 刷新: 获取代理提供者失败: %@";
-"log.providers.fetch_rule_failed" = "Providers 刷新: 获取规则提供者失败: %@";
-"log.providers.proxy_update_failed" = "Providers 刷新: 更新代理提供者失败（%@）: %@";
-"log.providers.rule_update_failed" = "Providers 刷新: 更新规则提供者失败（%@）: %@";
+"log.providers.fetch_proxy_failed" = "Providers 刷新: 获取代理提供商失败: %@";
+"log.providers.fetch_rule_failed" = "Providers 刷新: 获取规则集失败: %@";
+"log.providers.proxy_update_failed" = "Providers 刷新: 更新代理提供商失败（%@）: %@";
+"log.providers.rule_update_failed" = "Providers 刷新: 更新规则集失败（%@）: %@";
 "log.providers.api_unavailable" = "Providers 刷新跳过: API 不可用（%@）";
 "log.stream.start_failed" = "%@ WS 启动失败: %@";
 "log.stream.disconnected" = "%@ WS 已断开: %@";
@@ -461,8 +458,8 @@
 "log.action_name.reload_config" = "重载配置";
 "log.action_name.switch_mode" = "切换模式 -> %@";
 "log.action_name.switch_proxy" = "切换代理 %@ -> %@";
-"log.action_name.update_rule_provider" = "更新规则提供者 %@";
-"log.action_name.update_proxy_provider" = "更新代理提供者 %@";
+"log.action_name.update_rule_provider" = "更新规则集 %@";
+"log.action_name.update_proxy_provider" = "更新代理提供商 %@";
 "log.connections.batch_result" = "已断开 %d 条，失败 %d 条";
 "log.action_name.close_all_connections" = "关闭全部连接";
 "log.action_name.close_connection" = "关闭连接 %@";
@@ -535,8 +532,8 @@
 "ui.quick_rule.error.recovery" = "应用失败，未能完整恢复之前的状态。修改前备份：%@";
 
 // Proxy group icons
-"ui.proxy_icon.loading" = "正在加载策略组图标…";
-"ui.proxy_icon.failed" = "策略组图标加载失败，重新打开面板可重试。";
+"ui.proxy_icon.loading" = "正在加载代理组图标…";
+"ui.proxy_icon.failed" = "代理组图标加载失败，重新打开面板可重试。";
 
 /* Native rule editor */
 "ui.native_rule.add" = "新增分流规则";
@@ -617,7 +614,7 @@
 "ui.native_rule.active" = "与核心一致";
 "ui.native_rule.file_only" = "配置文件 · 尚未应用";
 "ui.native_rule.source" = "规则来源";
-"ui.native_rule.all" = "全部";
+"ui.native_rule.all" = "全部来源";
 "ui.native_rule.save_file" = "保存到文件";
 "ui.native_rule.error.raw" = "请输入单条原生规则，不要包含换行或控制字符。";
 
@@ -663,7 +660,7 @@
 "ui.diagnostics.test_url" = "测速 URL";
 "ui.diagnostics.history" = "测量历史";
 "ui.diagnostics.select_node" = "选择此节点";
-"ui.diagnostics.sort_hits" = "按命中次数排序 / 恢复原顺序";
+"ui.diagnostics.sort_hits" = "按命中次数排序";
 "ui.diagnostics.hits_column" = "命中";
 "ui.diagnostics.provider_entries" = "规则集 %d 条";
 "ui.diagnostics.hit_count" = "命中次数：%@";
@@ -716,7 +713,7 @@
 "ui.proxy_provider.healthcheck" = "健康检查链接（可选）";
 "ui.proxy_provider.bind" = "加入以下代理组";
 "ui.proxy_provider.groups" = "需检查的代理组：%@";
-"ui.proxy_provider.fallback" = "策略组为空时";
+"ui.proxy_provider.fallback" = "代理组为空时";
 "ui.proxy_provider.fallback_required" = "请选择处理方式";
 "ui.proxy_provider.fallback.DIRECT" = "DIRECT · 直连，不经过代理";
 "ui.proxy_provider.fallback.REJECT" = "REJECT · 拒绝连接";
@@ -733,7 +730,7 @@
 "ui.proxy_provider.error.name" = "请输入唯一的提供商名称，避免使用组名或保留名称。";
 "ui.proxy_provider.error.url" = "请输入有效的 HTTP 或 HTTPS 链接。";
 "ui.proxy_provider.error.interval" = "更新间隔请填非负小时数（如 0.5 或 24），健康检查间隔请填正整数秒。";
-"ui.groups.options" = "策略组选项";
+"ui.groups.options" = "代理组选项";
 "ui.groups.reorder" = "自定义顺序";
 "ui.groups.reorder_note" = "拖动代理组或用上下箭头调整。只改变面板显示，不影响分流和组内节点顺序。";
 "ui.groups.reorder_reset" = "恢复默认顺序";
@@ -741,15 +738,15 @@
 "ui.groups.reorder_context_changed" = "当前配置或连接目标已变化。请关闭后，在对应配置里重新打开。";
 "ui.groups.global_unknown" = "暂无法确认全局出口";
 "ui.groups.selection_and_latency" = "当前选择：%@。延迟：%@。";
-"ui.groups.create" = "新建策略组";
-"ui.groups.edit" = "编辑策略组";
-"ui.groups.hide" = "隐藏策略组";
-"ui.groups.unhide" = "取消隐藏策略组";
+"ui.groups.create" = "新建代理组";
+"ui.groups.edit" = "编辑代理组";
+"ui.groups.hide" = "隐藏代理组";
+"ui.groups.unhide" = "取消隐藏代理组";
 "ui.groups.hidden_saved" = "已隐藏“%@”。点小眼睛可临时查看。";
 "ui.groups.unhidden_saved" = "已取消隐藏“%@”。";
-"ui.groups.name" = "策略组名称";
+"ui.groups.name" = "代理组名称";
 "ui.groups.name_placeholder" = "例如 AI-US";
-"ui.groups.type" = "策略组类型";
+"ui.groups.type" = "代理组类型";
 "ui.groups.members_section" = "显式成员";
 "ui.groups.members_note" = "这里只编辑显式成员。添加子组时只引用组名，不复制动态节点。";
 "ui.groups.providers_section" = "订阅来源与节点过滤";
@@ -803,25 +800,25 @@
 "ui.groups.add_member" = "添加成员";
 "ui.groups.move_up" = "上移 %@";
 "ui.groups.move_down" = "下移 %@";
-"ui.groups.section.groups" = "策略组";
+"ui.groups.section.groups" = "代理组";
 "ui.groups.section.nodes" = "静态节点";
 "ui.groups.section.builtin" = "内置策略";
 "ui.groups.remove" = "从本组移除 %@";
-"ui.groups.delete" = "删除策略组";
-"ui.groups.delete_confirm" = "从此配置删除策略组“%@”？";
-"ui.groups.cycle" = "这项改动会让策略组互相循环引用。";
+"ui.groups.delete" = "删除代理组";
+"ui.groups.delete_confirm" = "从此配置删除代理组“%@”？";
+"ui.groups.cycle" = "这项改动会让代理组互相循环引用。";
 "ui.groups.references" = "不能删除此组。请先移除这些引用：%@";
 "ui.groups.empty" = "请至少保留一个成员，或能提供节点的有效来源。";
-"ui.groups.subscription_note" = "整份配置订阅更新可能覆盖策略组改动。";
+"ui.groups.subscription_note" = "整份配置订阅更新可能覆盖代理组改动。";
 "ui.groups.fold" = "折叠连续三次超时的节点";
 "ui.groups.timeouts" = "持续超时（%d）";
-"ui.groups.saved" = "策略组改动已保存并应用。";
+"ui.groups.saved" = "代理组改动已保存并应用。";
 "ui.sites.proxy_unavailable" = "核心代理端口不可用";
 "ui.sites.unreachable" = "未能连通";
 "ui.subscription.health_enabled" = "启用健康检查";
 "ui.subscription.health_interval" = "健康检查间隔（秒）";
 "ui.subscription.route" = "订阅下载策略";
-"ui.subscription.route_note" = "直连失败时，会尝试使用现有 proxy 或主代理策略组重试一次；成功后将该组保存为订阅下载策略。";
+"ui.subscription.route_note" = "直连失败时，会尝试使用现有 proxy 或主代理组重试一次；成功后将该组保存为订阅下载策略。";
 "ui.subscription.prefix" = "节点名称前缀";
 "ui.subscription.prefix_placeholder" = "可选，例如 HK-";
 "ui.subscription.agents" = "User-Agent（每行一个）";
@@ -832,7 +829,7 @@
 "ui.proxy_provider.error.core" = "请先安装 mihomo 核心，以验证订阅和代理组改动。";
 "ui.proxy_provider.error.source" = "独立核心未能加载订阅。请检查订阅链接、代理组依赖和网络访问。";
 "ui.proxy_provider.error.reload" = "运行中的核心未能加载预期的提供商或代理组。";
-"ui.proxy_provider.error.empty_groups" = "更改后，以下策略组将没有可选成员：%@。请选择这些组应直连还是拒绝连接，或取消以保留当前配置。";
+"ui.proxy_provider.error.empty_groups" = "更改后，以下代理组将没有可选成员：%@。请选择这些组应直连还是拒绝连接，或取消以保留当前配置。";
 
 // Native panel presentation
 "ui.navigation.mode" = "代理模式";
@@ -875,7 +872,6 @@
 "ui.empty.nodes.no_match" = "未找到匹配的节点";
 "ui.empty.connections.no_match" = "当前筛选无匹配连接";
 "ui.empty.logs.no_match" = "当前筛选无匹配日志";
-"ui.rules.refresh_help" = "刷新规则（右键可更新所有规则集）";
 "ui.diagnostics.nodes_list" = "节点列表";
 "ui.traffic.open_connections" = "%d 个连接（点击查看）";
 "ui.connections.limit_hint" = "当前共 %d 条连接，列表最多展示前 120 条";
@@ -910,7 +906,7 @@
 "ui.batch_unlock.stale" = "无法确认配置、提供商数据或核心会话仍与检测时一致，请完整复测后再选用。";
 "ui.batch_unlock.skip_timed_out" = "跳过已知超时节点";
 "ui.batch_unlock.destination" = "选用到";
-"ui.batch_unlock.choose_destination" = "选择手动策略组…";
+"ui.batch_unlock.choose_destination" = "选择手动代理组…";
 "ui.batch_unlock.switch_unconfirmed" = "未确认「%@」已切换到「%@」，请检查当前选择。";
 "ui.sites.issue.login" = "需登录";
 "ui.sites.issue.verification" = "需验证";
@@ -935,7 +931,7 @@
 "ui.sites.restricted" = "受限";
 "ui.sites.indeterminate" = "待确认";
 "ui.sites.proxy_auth_required" = "需代理认证";
-"ui.batch_unlock.empty_nodes" = "当前策略组没有可检测的代理节点（已自动跳过 DIRECT/REJECT 等内置项）。";
+"ui.batch_unlock.empty_nodes" = "当前代理组没有可检测的代理节点（已自动跳过 DIRECT/REJECT 等内置项）。";
 "ui.batch_unlock.empty_provider_nodes" = "当前代理提供商没有可检测的节点（可能尚未加载或已全部跳过）。";
 "ui.batch_unlock.empty_filtered" = "当前筛选条件下暂无节点";
 "ui.batch_unlock.status.checking" = "检测中";
@@ -947,7 +943,7 @@
 "ui.batch_unlock.error.binary_unavailable" = "未检测到可用的本地 mihomo 内核可执行文件。";
 "ui.batch_unlock.error.stalled" = "连续 90 秒没有检测结果，已停止本次临时检测。请检查网络后重试。";
 "ui.batch_unlock.error.startup_failed" = "探测内核启动失败：%@";
-"ui.batch_unlock.error.route_selection_mismatch" = "隔离内核无法还原当前策略组的选中线路。请刷新策略组及提供商后重试。";
+"ui.batch_unlock.error.route_selection_mismatch" = "隔离内核无法还原当前代理组的选中线路。请刷新代理组及提供商后重试。";
 
 // Batch IP quality check
 "ui.batch_ip_quality.menu_action" = "批量检测 IP 质量…";
@@ -1040,7 +1036,7 @@
 "ui.settings.app_icon.terracotta" = "落日赤陶橙";
 
 "ui.settings.auto_close_connections" = "切换节点或模式时断开旧连接";
-"ui.settings.auto_close_connections.help" = "切换节点时仅断开经过该策略组的连接；切换模式时断开全部连接。";
+"ui.settings.auto_close_connections.help" = "切换节点时仅断开经过该代理组的连接；切换模式时断开全部连接。";
 "ui.connections.active_count" = "活跃 (%d)";
 "ui.connections.closed_count" = "已断开 (%d)";
 "ui.connections.empty_history" = "暂无已断开的连接";
@@ -1050,7 +1046,7 @@
 "ui.connections.close_host" = "关闭该域名全部连接";
 "ui.nodes.available_only" = "仅可用";
 "ui.nodes.available_only.help" = "有节点测得正延迟后，仅显示测通的节点。此前保留未测节点，隐藏已知超时节点。";
-"ui.nodes.protocol_group" = "策略组";
+"ui.nodes.protocol_group" = "代理组";
 "ui.nodes.dialer_proxy" = "链式代理: %@";
 "ui.nodes.expand_subgroup" = "展开 %@ 节点列表";
 "ui.nodes.fallback_read_only" = "节点由回退策略自动选择，此处可查看和测速。";
@@ -1146,7 +1142,7 @@
 "log.config.stop_before_delete" = "请先停止核心，或添加另一份可接管的配置。";
 "ui.dav.preview" = "新增 %d 个，覆盖 %d 个，未变 %d 个，缺少本机依赖 %d 个。";
 
-"log.latency.group_missing" = "策略组测速返回 404，正在刷新策略组列表。";
+"log.latency.group_missing" = "代理组测速返回 404，正在刷新代理组列表。";
 "log.latency.node_missing" = "节点测速返回 404，无法唯一定位节点，正在刷新列表。";
 
 // Domain route test
@@ -1309,7 +1305,7 @@
 // IP quality one-click check
 "ui.ip_quality.title" = "IP 质量";
 "ui.ip_quality.subtitle" = "批量体检节点画像与解锁，AI 给出排序建议";
-"ui.ip_quality.source_group" = "策略组 · %@";
+"ui.ip_quality.source_group" = "代理组 · %@";
 "ui.ip_quality.source_provider" = "提供商 · %@";
 "ui.ip_quality.node_count" = "%d 个节点";
 "ui.ip_quality.scenario" = "场景：%@";
@@ -1414,3 +1410,22 @@
 "ui.batch_ip_quality.batch_time" = "本批检测时间 %@";
 "ui.ip_quality.report.payload_snapshot_note" = "以下为生成报告时实际发送的脱敏数据快照。";
 "ui.ip_quality.report.payload_rebuilt_note" = "未保留当时的脱敏快照（未脱敏数据从不保存），以下为按当前数据重建的预览。";
+
+// Simplified toolbars and guided empty states
+"ui.action.more" = "更多";
+"ui.action.add" = "添加";
+"ui.action.quit_app" = "退出 MihoLens";
+"ui.groups.test_all" = "测试全部代理组延迟";
+"ui.groups.check_ip_quality" = "检测 IP 质量…";
+"ui.domain_route.short" = "测试域名";
+"ui.rules.options" = "分流选项";
+"ui.rules.refresh" = "刷新规则";
+"ui.empty.hint.no_config" = "先导入一份配置，再启动内核。";
+"ui.empty.hint.core_stopped" = "内核未运行，启动后会显示实时数据。";
+"ui.empty.hint.proxy_providers" = "添加订阅后，节点会显示在这里。";
+"ui.empty.hint.proxy_groups" = "当前配置没有可显示的代理组。";
+"ui.empty.hint.proxy_groups_stopped" = "内核运行后，配置中的代理组会显示在这里。";
+"ui.empty.hint.rules" = "添加规则，决定网站或应用走哪个策略。";
+"ui.empty.hint.rules_remote" = "远程核心没有返回规则。";
+"ui.empty.hint.connections" = "有应用访问网络时，连接会显示在这里。";
+"ui.empty.hint.logs" = "新的日志会自动显示在这里。";

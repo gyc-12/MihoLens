@@ -421,6 +421,172 @@ struct NativePanelVisualTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderCompactNodeNamesForVisualReview() async throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        let directory = root.appendingPathComponent("node-tip-menu")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment()
+        defer { environment.model.cancelPolling(); environment.clean() }
+        let model = environment.model
+        model.controller = "127.0.0.1:1"
+        model.statusBarDisplayMode = .iconOnly
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            for (appearance, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+                let suffix = "\(language.rawValue)-\(appearance).png"
+                try self.render(
+                    self.compactNodeMenu(language: language, width: 320, narrow: false),
+                    model: model, size: CGSize(width: 320, height: 680), scheme: scheme,
+                    path: directory.appendingPathComponent("menu-\(suffix)"))
+                try self.render(
+                    self.compactNodeMenu(language: language, width: 320, narrow: false, showTip: true),
+                    model: model, size: CGSize(width: 320, height: 680), scheme: scheme,
+                    path: directory.appendingPathComponent("tip-\(suffix)"))
+                if scheme == .light {
+                    try self.render(
+                        self.compactNodeMenu(language: language, width: 248, narrow: true),
+                        model: model, size: CGSize(width: 248, height: 620), scheme: scheme,
+                        path: directory.appendingPathComponent("narrow-\(suffix)"))
+                    try await self.renderNodeHover(model: model, language: language,
+                                                   path: directory.appendingPathComponent("narrow-tip-\(suffix)"))
+                    model.defaults.set(true, forKey: "miholens.proxy.group.show_latency_history")
+                    try self.render(
+                        self.compactNodeMenu(language: language, width: 320, narrow: false),
+                        model: model, size: CGSize(width: 320, height: 680), scheme: scheme,
+                        path: directory.appendingPathComponent("menu-history-\(suffix)"))
+                    model.defaults.set(false, forKey: "miholens.proxy.group.show_latency_history")
+                }
+            }
+        }
+    }
+
+    private func renderNodeHover(model: AppViewModel, language: AppLanguage, path: URL) async throws {
+        let frame = CGRect(x: 0, y: 0, width: 248, height: 620)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        defer { window.contentView = nil; window.close() }
+        let menu = self.compactNodeMenu(language: language, width: frame.width, narrow: true, showTip: true)
+            .environmentObject(model).defaultAppStorage(model.defaults)
+            .environment(\.colorScheme, .light)
+        let host = NSHostingView(rootView: menu)
+        window.contentView = host
+        host.frame = frame
+        host.layoutSubtreeIfNeeded()
+        // Let the delayed hover task run on MainActor before taking the snapshot.
+        try await Task.sleep(for: .milliseconds(400))
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try #require(bitmap.representation(using: .png, properties: [:])).write(to: path)
+    }
+
+    private struct CompactNodeFixture {
+        let name: String
+        let type: String
+        let delay: Int
+        let selection: String?
+        let dialer: String?
+        let hidden: Bool
+        let expandable: Bool
+        let testing: Bool
+    }
+
+    private func compactNodeFixtures(narrow: Bool) -> [CompactNodeFixture] {
+        if narrow {
+            return [
+                .init(name: "pq-🇸🇬AWS 新加坡 01｜移动联通推荐", type: "Vless", delay: 89,
+                      selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+                .init(name: "pq-🇸🇬AWS 新加坡 02｜移动联通推荐", type: "Hysteria2", delay: 90,
+                      selection: nil, dialer: nil, hidden: false, expandable: false, testing: true),
+                .init(name: "超长节点名称没有分隔符超长节点名称没有分隔符超长节点名称", type: "Hysteria2", delay: 623,
+                      selection: nil, dialer: "Long Relay Dialer", hidden: true, expandable: false, testing: false),
+                .init(name: "JP-手动", type: "Selector", delay: 180,
+                      selection: "香港-IEPL-高速-01 › HK › DIRECT", dialer: nil, hidden: false, expandable: true, testing: false),
+                .init(name: "DIRECT", type: "Direct", delay: 1,
+                      selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            ]
+        }
+        return [
+            .init(name: "pq-🇸🇬AWS 新加坡 01｜移动联通推荐", type: "Vless", delay: 89,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            .init(name: "pq-🇸🇬AWS 新加坡 02｜移动联通推荐", type: "Vless", delay: 90,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: true),
+            .init(name: "pq-🇸🇬AWS 新加坡 03｜移动联通推荐", type: "Vless", delay: 90,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            .init(name: "cx-🇸🇬新加坡·移联 01", type: "Vless", delay: 91,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            .init(name: "pq-🇸🇬新加坡 05｜高速专线-hy2", type: "Hysteria2", delay: 106,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            .init(name: "pq-🇸🇬AWS 新加坡 07｜晚高峰优化 · 电信联通推荐", type: "Vless", delay: 227,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            .init(name: "799-SG-auto", type: "Trojan", delay: 602,
+                  selection: nil, dialer: "Hong Kong International Relay", hidden: true, expandable: false, testing: false),
+            .init(name: "DIRECT", type: "Direct", delay: 1,
+                  selection: nil, dialer: nil, hidden: false, expandable: false, testing: false),
+            .init(name: "JP-手动", type: "Selector", delay: 180,
+                  selection: "HK › 香港-IEPL-高速-01", dialer: nil, hidden: false, expandable: true, testing: false),
+        ]
+    }
+
+    private func compactNodeMenu(language: AppLanguage, width: CGFloat, narrow: Bool, showTip: Bool = false) -> some View {
+        let fixtures = self.compactNodeFixtures(narrow: narrow)
+        let byName = Dictionary(uniqueKeysWithValues: fixtures.map { ($0.name, $0) })
+        let selected = fixtures.first { $0.name.contains(" 01") }?.name
+        let height: CGFloat = narrow ? 620 : 680
+        return AttachedPopoverSurface(width: width, maxHeight: height, embedsScrollView: false) {
+            ProxyGroupPopoverBody(
+                nodes: fixtures.map(\.name),
+                folded: [],
+                selectedNode: selected,
+                typeForNode: { byName[$0]?.type },
+                timedOut: [],
+                delayForNode: { name in
+                    guard let fixture = byName[name], fixture.delay > 0 else { return nil }
+                    return fixture.delay
+                },
+                language: language,
+                hiddenNodes: [],
+                header: {
+                    AppSectionHeader("OpenAI", symbol: "point.3.connected.trianglepath.dotted", count: "\(fixtures.count)")
+                        .padding(.horizontal, MenuBarLayoutTokens.space4)
+                        .padding(.bottom, MenuBarLayoutTokens.space6)
+                    SheetNote(text: L10n.t("ui.diagnostics.popover_note", language: language))
+                        .padding(.horizontal, MenuBarLayoutTokens.space4)
+                        .padding(.bottom, MenuBarLayoutTokens.space6)
+                },
+                row: { name in
+                    let fixture = byName[name]!
+                    let samples = fixture.delay > 0 ? [fixture.delay] : []
+                    let delayText = L10n.t(fixture.delay == 0 ? "ui.common.timeout" : "ui.common.latency_ms",
+                                           language: language, fixture.delay)
+                    let item = ProxyGroupPopoverNodeItem(
+                        title: fixture.name,
+                        typeText: fixture.type,
+                        resolvedSelectionText: fixture.selection,
+                        selectionChainHelpText: fixture.selection.map { "OpenAI → JP-手动 → \($0)" },
+                        dialerProxy: fixture.dialer,
+                        delayText: delayText,
+                        delaySamples: samples,
+                        latestSample: fixture.delay > 0 ? ProxyLatencySample(delay: fixture.delay, time: Date().addingTimeInterval(-180)) : nil,
+                        language: language,
+                        isTesting: fixture.testing,
+                        selected: fixture.name == selected,
+                        testLatencyLabel: L10n.t("ui.action.test_latency", language: language),
+                        isSubgroupExpanded: fixture.expandable,
+                        expandSubgroupDirection: fixture.expandable ? .right : nil,
+                        expandSubgroupLabel: fixture.expandable ? L10n.t("ui.nodes.expand_subgroup", language: language, fixture.name) : nil,
+                        onToggleSubgroup: fixture.expandable ? {} : nil,
+                        hiddenInGroup: fixture.hidden,
+                        onTestLatency: {},
+                        action: {})
+                    let showName = showTip && (narrow ? fixture.hidden : fixture.testing)
+                    item.nodeNameTip(showName ? item.fullNameTip : nil, hovered: narrow)
+                })
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
     func renderFallbackDisclosureForVisualReview() throws {
         let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
         let directory = root.appendingPathComponent("fallback-disclosure")
@@ -726,6 +892,41 @@ struct NativePanelVisualTests {
                                     scheme: scheme, layout: layout, path: directory.appendingPathComponent("empty-\(tab.rawValue)-\(suffix)"))
                 }
             }
+        }
+    }
+
+    /// Connection rows are filtered off the main actor, so this preview must suspend before the snapshot.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"] != nil))
+    func renderLoadedConnectionsForVisualReview() async throws {
+        let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["MIHOLENS_TEST_RENDER_DIR"]))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let environment = try NativeRuleTestEnvironment(coreOverride: DiagnosticsTestCore())
+        defer { environment.model.cancelPolling(); environment.clean() }
+        try self.populate(environment)
+        let model = environment.model
+        model.activeMenuTab = .connections
+        let size = CGSize(width: MenuBarLayoutTokens.panelWidth, height: 640)
+        for language in AppLanguage.allCases {
+            model.uiLanguage = language
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .aqua)
+            defer { window.contentView = nil; window.close() }
+            let host = NSHostingView(rootView: MenuBarRootView()
+                .environmentObject(model).environmentObject(model.proxyStore).environmentObject(model.trafficStore)
+                .environmentObject(model.connectionsStore).environmentObject(model.logsStore).environmentObject(model.remoteMachineStore)
+                .environmentObject(PopoverLayoutModel(maxPanelHeight: size.height, preferredPanelHeight: size.height))
+                .environment(\.colorScheme, .light).defaultAppStorage(model.defaults)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            window.contentView = host
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(500))
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: directory.appendingPathComponent("loaded-connections-\(language.rawValue)-light.png"))
         }
     }
 
